@@ -321,17 +321,16 @@ function parseMtcCerts(body: string, plate: string): Array<Record<string, string
   return out;
 }
 
-/* ───────────────── APESEG · SOAT en TIEMPO REAL (SPA + API JSON, captcha imagen) ───────────────── */
+/* ───────────────── APESEG · SOAT en TIEMPO REAL (API JSON + Cloudflare Turnstile) ───────────────── */
 // El registro de la SBS está CONGELADO ("Información actualizada a: MAYO 2024") → no ve SOAT
-// renovados después y los reporta como vencidos. APESEG (soat.com.pe) está al día. Su consulta
-// carga un SPA (iframe webapp.apeseg.org.pe/consulta-soat) que llama una API JSON:
-//   GET  /captcha-api/api/captcha            → { img (base64), key }
-//   POST /captcha-api/api/captcha/verify     { captcha, key } → { valid } (marca la sesión por cookie)
-//   POST /consulta-soat/api/login            (creds públicas del SPA) → { access_token }
-//   GET  /consulta-soat/api/certificados/placa/{PLACA}  [Bearer]     → [ pólizas con Estado ]
-// El captcha se valida por SESIÓN (cookies) y hay protección anti-bot (curl recibe 403), así que
-// dejamos que el NAVEGADOR conduzca todo y solo CAPTURAMOS el JSON de la respuesta de `certificados`
-// (sin scrapear el DOM). APESEG ya calcula `Estado` (VIGENTE/VENCIDO) por póliza.
+// renovados después y los reporta como vencidos. APESEG (soat.com.pe) está al día.
+// REDISEÑO dic-2026: ya NO hay iframe (webapp.apeseg.org.pe) ni captcha de imagen. La consulta es un
+// widget Vue dentro de la propia página: <section class="apeseg-soat" data-endpoint data-sitekey> que hace
+//   GET {data-endpoint}{PLACA}   con cabecera  X-Turnstile-Token: <token de Cloudflare Turnstile>
+//   → { placa, certificados: [ pólizas con Estado ] }   (sin SOAT: [] o NombreCompania "No encontrada")
+// Camino A (gratis): si el navegador pasa el Turnstile solo, se usa el formulario real y se captura la
+// respuesta (la captura muestra el resultado). Camino B: token de CapSolver + el mismo GET desde la página
+// (mismo origen, con sus cookies). El endpoint y el sitekey se LEEN de la página: si los rotan, no rompe.
 export async function runApeseg(
   page: Page,
   plate: string,
@@ -347,93 +346,56 @@ export async function runApeseg(
     await page.goto('https://www.soat.com.pe/servicios-soat/', { waitUntil: 'domcontentloaded', timeout: 60000 });
     await wait(2500);
 
-    // INSTRUMENTACIÓN: el SPA encadena captcha(imagen)→verify→login→certificados, PERO desde ago-2026
-    // exige además un **Cloudflare Turnstile** ("Complete la validación de seguridad"): sin su token el
-    // verify del captcha de imagen puede pasar (valid:true) y aun así NO se dispara login/certificados
-    // (validado local, IP residencial → NO es bloqueo de IP). Por eso resolvemos el Turnstile con CapSolver
-    // (igual que SUNARP), inyectamos `cf-turnstile-response` y reciclamos ese token entre reintentos del
-    // captcha de imagen (la imagen se refresca sola tras "Captcha incorrecto"; el token sobrevive al fallo).
-    const api: Record<string, number> = {};
-    const onResp = (r: Response): void => {
-      const u = r.url();
-      const k = /captcha\/verify/i.test(u) ? 'verify'
-        : /\/certificados\/placa\//i.test(u) ? 'certs'
-          : /consulta-soat\/api\/login/i.test(u) ? 'login'
-            : /captcha-api\/api\/captcha/i.test(u) ? 'captcha' : '';
-      if (k) api[k] = r.status();
-    };
-    page.on('response', onResp);
-
-    // Localiza el frame del SPA (webapp.apeseg) y el sitekey del Turnstile (del iframe de Cloudflare).
-    const findSpa = async (): Promise<Frame | null> => {
-      for (let k = 0; k < 24; k++) { const f = page.frames().find((fr) => /consulta-soat|webapp\.apeseg/i.test(fr.url())); if (f) return f; await wait(500); }
-      return null;
-    };
-    const findSitekey = async (): Promise<string | null> => {
-      for (let k = 0; k < 24; k++) { const f = page.frames().find((fr) => /challenges\.cloudflare\.com/i.test(fr.url())); const m = f && /\/(0x[A-Za-z0-9_]+)\//.exec(f.url()); if (m) return m[1]!; await wait(500); }
-      return null;
-    };
-    // Turnstile con tope de tiempo (el poll de CapSolver puede llegar a 120s; lo acotamos a ~55s).
-    const solveTsCapped = (sitekey: string, url: string): Promise<string> => Promise.race([
-      solver.solveTurnstile(sitekey, url).catch(() => ''),
-      new Promise<string>((res) => setTimeout(() => res(''), 55000)),
-    ]);
-
-    const diag: string[] = [];
-    let capErr = '';
-    let tsDiag = '';
-    let certs: Array<Record<string, unknown>> | null = null;
-
-    // Hasta 2 RONDAS: cada ronda = (re)carga + Turnstile fresco. Dentro, varios intentos del captcha de
-    // imagen SIN recargar (reusando el token). La 1ª ronda usa la carga inicial; la 2ª recarga (fallback).
-    for (let round = 1; round <= 2 && !certs; round++) {
-      if (round > 1) { await page.reload({ waitUntil: 'domcontentloaded' }).catch(() => {}); await wait(2500); }
-      const spa = await findSpa();
-      if (!spa) { diag.push(`r${round}[sin-frame-spa]`); continue; }
-      const placaInput = spa.locator('#placa, input[placeholder*="laca" i]').first();
-      const capInput = spa.locator('#captcha, input[placeholder*="aptcha" i]').first();
-      const img = spa.locator('img.captcha-img, img[class*="aptcha" i], img[src*="captcha" i]').first();
-      const btn = spa.locator('button:has-text("Consultar"), button[type="submit"]').first();
-      const pv = await placaInput.waitFor({ state: 'visible', timeout: 20000 }).then(() => 1).catch(() => 0);
-      await placaInput.fill(plate).catch(() => {});
-
-      // Resuelve el Turnstile de esta ronda e inyecta el token en el hidden del SPA.
-      const sitekey = await findSitekey();
-      let token = '';
-      if (sitekey) { token = await solveTsCapped(sitekey, spa.url()); }
-      tsDiag = `ts=${sitekey ? (token ? `ok(${token.length})` : 'sin-token') : 'sin-sitekey'}`;
-      const injectTs = (): Promise<void> => token
-        ? spa.evaluate((tk) => { document.querySelectorAll('input[name="cf-turnstile-response"],textarea[name="cf-turnstile-response"]').forEach((el) => { (el as HTMLInputElement).value = tk; }); }, token).catch(() => {})
-        : Promise.resolve();
-
-      for (let i = 1; i <= 4 && !certs; i++) {
-        const iv = await img.waitFor({ state: 'visible', timeout: 15000 }).then(() => 1).catch(() => 0);
-        await wait(400);
-        // readCaptcha LANZA si la imagen no cargó → lo atrapamos por intento (antes abortaba todo).
-        let cap = '';
-        try { cap = await readCaptcha(solver, img); } catch (e) { capErr = (e as Error).message; }
-        await capInput.fill('').catch(() => {});
-        await capInput.fill(cap).catch(() => {});
-        await injectTs(); // re-inyecta el token JUSTO antes del clic (el widget puede pisarlo)
-        // Con captcha válido + Turnstile presente el SPA encadena verify→login→certificados: capturamos ESA
-        // respuesta. Si el captcha falla, no se dispara y el waitForResponse expira → la imagen se refresca.
-        const respP = page.waitForResponse((r) => /\/certificados\/placa\//i.test(r.url()), { timeout: 15000 }).catch(() => null);
-        await btn.click().catch(() => {});
-        const resp = await respP;
-        diag.push(`r${round}a${i}[pv=${pv} iv=${iv} cap="${cap}"(${cap.length}) certs=${resp ? resp.status() : 'none'}]`);
-        if (resp && resp.status() === 200) {
-          const j: unknown = await resp.json().catch(() => null);
-          if (Array.isArray(j)) certs = j as Array<Record<string, unknown>>;
-        } else { await wait(1500); } // deja al SPA refrescar la imagen de captcha
-      }
+    const sec = page.locator('section.apeseg-soat[data-endpoint]').first();
+    const found = await sec.waitFor({ state: 'attached', timeout: 20000 }).then(() => true).catch(() => false);
+    const endpoint = found ? ((await sec.getAttribute('data-endpoint').catch(() => null)) ?? '') : '';
+    const sitekey = found ? ((await sec.getAttribute('data-sitekey').catch(() => null)) ?? '') : '';
+    if (!endpoint.startsWith('https://www.soat.com.pe/') && !endpoint.startsWith('https://soat.com.pe/')) {
+      await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
+      return { ...base, status: 'ERROR', summary: 'No se encontró el formulario de consulta SOAT (selector section.apeseg-soat not found: la página cambió)', screenshot: shot, ms: Date.now() - t0 };
     }
-    page.off('response', onResp);
+    const diag: string[] = [];
+    let certs: Array<Record<string, unknown>> | null = null;
+    const take = (j: unknown): Array<Record<string, unknown>> | null => {
+      const c = (j as { certificados?: unknown } | null)?.certificados;
+      return Array.isArray(c) ? (c as Array<Record<string, unknown>>) : null;
+    };
+
+    // Camino A: el widget de Turnstile se resuelve solo → formulario real (la captura muestra el resultado).
+    const natural = !sitekey || await page.waitForFunction(() => {
+      const el = document.querySelector('section.apeseg-soat [name="cf-turnstile-response"]') as HTMLInputElement | null;
+      return !!el && el.value.length > 20;
+    }, null, { timeout: 12000 }).then(() => true).catch(() => false);
+    if (natural) {
+      const respP = page.waitForResponse((r) => r.url().startsWith(endpoint), { timeout: 25000 }).catch(() => null);
+      await page.locator('section.apeseg-soat input.soat-placa__input, section.apeseg-soat form input:not([type="hidden"])').first().fill(plate).catch(() => {});
+      await page.locator('section.apeseg-soat form button[type="submit"]').first().click().catch(() => {});
+      const resp = await respP;
+      diag.push(`widget[${resp ? resp.status() : 'sin-respuesta'}]`);
+      if (resp && resp.status() === 200) { certs = take(await resp.json().catch(() => null)); await wait(1500); }
+    } else { diag.push('widget[sin-token]'); }
+
+    // Camino B: token de CapSolver (tope ~55s; el poll puede llegar a 120s) + GET desde la página.
+    for (let i = 1; i <= 2 && !certs && sitekey; i++) {
+      const token = await Promise.race([
+        solver.solveTurnstile(sitekey, page.url()).catch(() => ''),
+        new Promise<string>((res) => setTimeout(() => res(''), 55000)),
+      ]);
+      if (!token) { diag.push(`capsolver${i}[sin-token]`); continue; }
+      const r = await page.evaluate(async ([u, tk]) => {
+        try {
+          const x = await fetch(u, { headers: { Accept: 'application/json', 'X-Turnstile-Token': tk }, credentials: 'same-origin' });
+          return { status: x.status, body: await x.text() };
+        } catch (e) { return { status: 0, body: String(e) }; }
+      }, [endpoint + encodeURIComponent(plate), token] as [string, string]).catch((e: Error) => ({ status: -1, body: e.message }));
+      diag.push(`capsolver${i}[${r.status}${r.status === 200 ? '' : ` ${r.body.split(/\s+/).join(' ').slice(0, 120)}`}]`);
+      if (r.status === 200) { try { certs = take(JSON.parse(r.body)); } catch { /* cuerpo no-JSON */ } }
+    }
     await page.screenshot({ path: shot, fullPage: true }).catch(() => {});
     if (!certs) {
-      const detail = `${diag.join(' ')} · ${tsDiag} · api:${JSON.stringify(api)}${capErr ? ` · capErr:${capErr}` : ''}`;
-      return { ...base, status: 'ERROR', summary: `captcha/Turnstile/API sin respuesta · ${detail}`, screenshot: shot, ms: Date.now() - t0 };
+      return { ...base, status: 'ERROR', summary: `captcha/Turnstile/API sin respuesta · ${diag.join(' ')}`, screenshot: shot, ms: Date.now() - t0 };
     }
-    if (certs.length === 0) return { ...base, status: 'SIN_REGISTRO', summary: 'Sin SOAT en APESEG', data: {}, screenshot: shot, ms: Date.now() - t0 };
+    if (certs.length === 0 || /^no encontrad/i.test(String(certs[0]!.NombreCompania ?? ''))) return { ...base, status: 'SIN_REGISTRO', summary: 'Sin SOAT en APESEG', data: {}, screenshot: shot, ms: Date.now() - t0 };
 
     // APESEG ya marca `Estado`: preferimos la póliza VIGENTE; si no hay, la de fin de vigencia más reciente.
     const g = (c: Record<string, unknown>, k: string): string | null => (c[k] == null ? null : String(c[k]));

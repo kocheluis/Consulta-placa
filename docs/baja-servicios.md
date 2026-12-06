@@ -31,6 +31,7 @@ tarjeta en algo nuevo**.
 | 18 | **Google Search Console** (pendiente de verificar) | Indexación y búsquedas de placape.pe; verificación por registro TXT en el DNS de Cloudflare | $0 | No | Quitar la propiedad en search.google.com/search-console → borrar el TXT `google-site-verification` en Cloudflare |
 | 19 | **Google Business Profile / Mi Negocio** (pendiente) | Ficha de PlacaPe en Google Maps y búsqueda (negocio de área de servicio, sin dirección pública) | $0 | No | business.google.com → Eliminar perfil |
 | 20 | **Vercel Web Analytics** (activar en el panel) | Conteo de visitas sin cookies (`@vercel/analytics` ya está en el código) | incluido en Hobby | No | Vercel → proyecto → Analytics → Disable |
+| 21 | **Telegram (bot de alertas)** (pendiente de crear) | Alarmas urgentes del motor al celular del operador (cliente con reporte fallido, salud en alerta); `TELEGRAM_BOT_TOKEN` + `TELEGRAM_CHAT_ID` en `placape.env` | $0 | No | En @BotFather: `/deletebot` → quitar ambas variables de `placape.env` → `pm2 restart operador` |
 
 ## Orden de apagado recomendado (si se da de baja el proyecto)
 

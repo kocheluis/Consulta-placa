@@ -25,7 +25,7 @@ import {
   evaluateSources, overallDaily, headlineOf, supabaseKeyKind, shouldRunDaily, limaDateKey, renderHealthEmail,
   type HealthRun, type InfraCheck,
 } from './operator/health.js';
-import { classifyFailure, firstUrl, type Remediation, type RemediationAction, type RemediationItem, type RemediationProbe } from './operator/remediate.js';
+import { classifyFailure, firstUrl, remediationText, type Remediation, type RemediationAction, type RemediationItem, type RemediationProbe } from './operator/remediate.js';
 import { outcomeOf, levelOf, isClientOrigin, renderClientAlertEmail, summarizeClients, shouldFlush, type ClientOutcome } from './operator/alerts.js';
 import { evaluateSecurity, parseAccepted, type SecurityRaw } from './operator/vps-audit.js';
 import { SectionKind, SectionStatus, type Report } from '@app/shared';
@@ -869,10 +869,33 @@ async function sendOpsMail(tag: string, to: string[], mail: { subject: string; t
 }
 const emailList = (v: string | undefined): string[] => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
 
+/** Aviso urgente al celular del operador por un bot de Telegram (gratis; no gasta cupo de correo).
+ *  Sin TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID → no-op. Texto plano, recortado al tope de Telegram. */
+const TELEGRAM_ON = (): boolean => !!(process.env.TELEGRAM_BOT_TOKEN && process.env.TELEGRAM_CHAT_ID);
+async function sendTelegram(tag: string, text: string): Promise<boolean> {
+  if (!TELEGRAM_ON()) return false;
+  let ok = false;
+  for (const chat of emailList(process.env.TELEGRAM_CHAT_ID)) {
+    try {
+      const r = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_BOT_TOKEN}/sendMessage`, { method: 'POST',
+        headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(15_000),
+        body: JSON.stringify({ chat_id: chat, text: text.length > 3900 ? `${text.slice(0, 3900)}\n…(sigue en el correo/consola)` : text, disable_web_page_preview: true }) });
+      console.log(`[${tag}] telegram → HTTP ${r.status}`);
+      ok = ok || r.ok;
+    } catch (e) { console.warn(`[${tag}] telegram falló:`, (e as Error).name); } // sin .message: puede traer la URL con el token
+  }
+  return ok;
+}
+
 async function sendHealthAlert(run: HealthRun): Promise<void> {
   const mail = renderHealthEmail(run);
   const onlyIssues = process.env.HEALTH_EMAIL_ONLY_ON_ISSUES === '1';
   if (!(onlyIssues && run.overall === 'ok')) await sendOpsMail('salud', emailList(process.env.HEALTH_ALERT_EMAIL), mail);
+  // Telegram solo si hay algo que atender (el detalle completo va en el correo y en la consola).
+  if (run.overall !== 'ok') {
+    const rem = run.remediation ? remediationText(run.remediation) : [];
+    await sendTelegram('salud', [mail.subject, '', ...rem].join('\n').trim());
+  }
   if (process.env.HEALTH_WEBHOOK_URL) {
     try {
       await fetch(process.env.HEALTH_WEBHOOK_URL, { method: 'POST', signal: AbortSignal.timeout(15_000), headers: { 'Content-Type': 'application/json' },
@@ -916,7 +939,9 @@ async function flushClientAlerts(): Promise<void> {
   const mail = renderClientAlertEmail(batch, CONSOLE_URL || undefined);
   alertSentAt.push(now);
   const to = emailList(process.env.ALERT_EMAIL ?? process.env.HEALTH_ALERT_EMAIL);
-  const sent = await sendOpsMail('alarma', to, mail);
+  const mailed = await sendOpsMail('alarma', to, mail);
+  const pinged = await sendTelegram('alarma', `${mail.subject}\n\n${mail.text}`);
+  const sent = mailed || pinged;
   const hook = process.env.ALERT_WEBHOOK_URL ?? process.env.HEALTH_WEBHOOK_URL;
   if (hook) {
     try {
@@ -924,7 +949,7 @@ async function flushClientAlerts(): Promise<void> {
         body: JSON.stringify({ kind: 'client-alert', subject: mail.subject, text: mail.text, outcomes: batch }) });
     } catch (e) { console.warn('[alarma] webhook falló:', (e as Error).message); }
   }
-  if (!sent && !hook) console.warn(`[alarma] ${batch.length} alarma(s) sin canal: configura RESEND_API_KEY + ALERT_EMAIL/HEALTH_ALERT_EMAIL`);
+  if (!sent && !hook) console.warn(`[alarma] ${batch.length} alarma(s) sin canal: configura RESEND_API_KEY + ALERT_EMAIL/HEALTH_ALERT_EMAIL o TELEGRAM_BOT_TOKEN + TELEGRAM_CHAT_ID`);
 }
 setInterval(() => { void flushClientAlerts().catch((e) => console.warn('[alarma] flush:', (e as Error).message)); }, 30_000);
 
@@ -1251,8 +1276,8 @@ const server = createServer(async (req, res) => {
       return sendJson(res, 200, {
         cfg: healthCfg, running: healthCurrent, last: metaGet('health_last'), history: metaGet('health_history') ?? [],
         relays: relayHealthChecks(),
-        alerts: { email: !!(process.env.RESEND_API_KEY && process.env.HEALTH_ALERT_EMAIL), webhook: !!process.env.HEALTH_WEBHOOK_URL,
-          client: ALERTS_ON && !!(process.env.RESEND_API_KEY && (process.env.ALERT_EMAIL || process.env.HEALTH_ALERT_EMAIL)) },
+        alerts: { email: !!(process.env.RESEND_API_KEY && process.env.HEALTH_ALERT_EMAIL), webhook: !!process.env.HEALTH_WEBHOOK_URL, telegram: TELEGRAM_ON(),
+          client: ALERTS_ON && (TELEGRAM_ON() || !!(process.env.RESEND_API_KEY && (process.env.ALERT_EMAIL || process.env.HEALTH_ALERT_EMAIL))) },
         clients24h: summarizeClients(metaGet<ClientOutcome[]>('client_outcomes') ?? [], Date.now() - 86_400_000),
       });
     }
@@ -1279,6 +1304,11 @@ const server = createServer(async (req, res) => {
       metaSet('health_cfg', healthCfg);
       console.log(`[salud] config → ${healthCfg.enabled ? `diario ${healthCfg.hour}:00 Lima` : 'desactivado'} · placas ${healthCfg.plates.join(',') || '(ninguna)'}`);
       return sendJson(res, 200, { cfg: healthCfg });
+    }
+    if (path === '/api/health/test-telegram' && req.method === 'POST') {
+      if (!TELEGRAM_ON()) return sendJson(res, 400, { error: 'Falta TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID en placape.env' });
+      const ok = await sendTelegram('prueba', 'PlacaPe: mensaje de prueba. Las alarmas urgentes del motor llegarán a este chat.');
+      return sendJson(res, ok ? 200 : 502, ok ? { ok: true } : { error: 'Telegram no aceptó el mensaje: revisa el token y el chat id' });
     }
     if (path === '/api/health/run' && req.method === 'POST') {
       if (healthCurrent) return sendJson(res, 409, { error: 'ya hay un chequeo de salud en curso' });
@@ -2202,7 +2232,7 @@ function hrow(c){var s=HSEV[c.severity]||HSEV.warn;return '<div class="hrow"><b 
 function loadHealth(){fetch('/api/health').then(function(r){return r.json()}).then(function(d){
   if(!HCFG_LOADED){HCFG_LOADED=true;var hs=document.getElementById('h-hour'),o='';for(var i=0;i<24;i++)o+='<option value="'+i+'">'+(i<10?'0':'')+i+':00</option>';hs.innerHTML=o;hs.value=String(d.cfg.hour);
     document.getElementById('h-plates').value=(d.cfg.plates||[]).join(', ');document.getElementById('h-on').checked=!!d.cfg.enabled;}
-  document.getElementById('h-cfgnote').innerHTML=(d.alerts.email?'📧 Aviso por correo activo':'📧 Sin correo de aviso (falta RESEND_API_KEY / HEALTH_ALERT_EMAIL en placape.env)')+(d.alerts.webhook?' · webhook activo':'')+' · Cada placa testigo corre un reporte PRO completo por la ruta real del motor.';
+  document.getElementById('h-cfgnote').innerHTML=(d.alerts.email?'📧 Aviso por correo activo':'📧 Sin correo de aviso (falta RESEND_API_KEY / HEALTH_ALERT_EMAIL en placape.env)')+(d.alerts.telegram?' · 📲 Telegram activo <a href="#" onclick="htg();return false">(probar)</a>':' · 📲 Sin Telegram (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)')+(d.alerts.webhook?' · webhook activo':'')+' · Cada placa testigo corre un reporte PRO completo por la ruta real del motor.';
   document.getElementById('h-run').disabled=!!d.running;
   if(HTIMER){clearTimeout(HTIMER);HTIMER=null;}
   if(d.running)HTIMER=setTimeout(function(){if(document.getElementById('tab-health').style.display!=='none')loadHealth();},15000);
@@ -2231,6 +2261,7 @@ function loadHealth(){fetch('/api/health').then(function(r){return r.json()}).th
 function hsave(){fetch('/api/health/config',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:document.getElementById('h-on').checked,hour:Number(document.getElementById('h-hour').value),plates:document.getElementById('h-plates').value})})
   .then(function(r){return r.json()}).then(function(x){document.getElementById('h-plates').value=(x.cfg.plates||[]).join(', ');log('✓ salud: '+(x.cfg.enabled?'diario desde las '+x.cfg.hour+':00':'desactivado')+' · placas '+((x.cfg.plates||[]).join(',')||'—'));loadHealth();}).catch(function(e){log('✖ '+e)});}
 function haccept(){if(!confirm('¿Confirmas que TODAS las llaves SSH listadas son tuyas o autorizadas por ti?'))return;fetch('/api/health/accept-keys',{method:'POST'}).then(function(r){return r.json()}).then(function(x){if(x.error){log('✖ '+x.error);return;}log('✓ línea base de llaves SSH: '+(x.keys||[]).length+' llave(s). Se reflejará en el próximo chequeo.');}).catch(function(e){log('✖ '+e)});}
+function htg(){fetch('/api/health/test-telegram',{method:'POST'}).then(function(r){return r.json()}).then(function(x){log(x.error?'✖ '+x.error:'✔ mensaje de prueba enviado a Telegram')}).catch(function(e){log('✖ '+e)});}
 function hrun(){fetch('/api/health/run',{method:'POST'}).then(function(r){return r.json()}).then(function(x){if(x.error){log('✖ '+x.error);return;}log('⟳ chequeo de salud iniciado');setTimeout(function(){loadHealth();loadHistory();},1500);}).catch(function(e){log('✖ '+e)});}
 var SELECTED=null, SELECTED_ID=null, DTAB='fuentes', HISTSEEN=false;
 var HISTLIST=[], HISTPAGE=0, HISTPER=50;
