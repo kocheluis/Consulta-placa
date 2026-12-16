@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { Icon } from '@/components/ui/Icon';
 import type { CupoUser } from '@/lib/admin-cupo';
 import { PAQUETES, soles } from '@/lib/planes';
+import { HistorialUsuario } from './HistorialUsuario';
 
 function NumField({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) {
   return (
@@ -130,6 +131,8 @@ function UserRow({ u }: { u: CupoUser }) {
         )}
         {err && <span className="text-sm text-danger">{err}</span>}
       </div>
+
+      <HistorialUsuario userId={d.id} />
     </div>
   );
 }
@@ -159,7 +162,7 @@ export function AdminUsuariosClient({ initial, migrated }: { initial: CupoUser[]
       <div className="mb-6 flex items-start justify-between gap-3">
         <div>
           <h1 className="font-heading text-2xl font-extrabold text-foreground">Cupos de consulta</h1>
-          <p className="mt-1 text-sm text-muted">Asigna a una cuenta un nivel (PRO/ULTRA) y su tope de consultas por hora, día y semana.</p>
+          <p className="mt-1 text-sm text-muted">Asigna a una cuenta su nivel y tope de consultas, activa paquetes y revisa su historial. Para ver una cuenta sin cupo, búscala por correo.</p>
         </div>
         <Link href="/admin/pagos" className="whitespace-nowrap text-sm font-semibold text-primary hover:underline">Pagos →</Link>
       </div>
