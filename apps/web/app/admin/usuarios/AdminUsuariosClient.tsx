@@ -87,7 +87,7 @@ function UserRow({ u }: { u: CupoUser }) {
           {d.fullName && <div className="truncate text-[13px] text-muted">{d.fullName}</div>}
         </div>
         <label className="inline-flex cursor-pointer items-center gap-2 text-sm font-semibold text-foreground">
-          <input type="checkbox" checked={d.enabled} onChange={(e) => set({ enabled: e.target.checked })} className="h-4 w-4 accent-primary" />
+          <input type="checkbox" checked={d.enabled} onChange={(e) => set({ enabled: e.target.checked, ...(e.target.checked && !u.enabled ? { tier: 'ULTRA' as const } : {}) })} className="h-4 w-4 accent-primary" />
           Cupo activo
         </label>
       </div>
@@ -115,8 +115,8 @@ function UserRow({ u }: { u: CupoUser }) {
             onChange={(e) => set({ tier: e.target.value === 'ULTRA' ? 'ULTRA' : 'PRO' })}
             className="mt-1 block w-full rounded-lg border border-border bg-background px-2 py-1.5 text-sm text-foreground outline-none focus:border-accent"
           >
-            <option value="PRO">PRO</option>
-            <option value="ULTRA">ULTRA</option>
+            <option value="ULTRA">Completo</option>
+            {d.tier === 'PRO' && <option value="PRO">Completo sin IA (anterior)</option>}
           </select>
         </label>
         <NumField label="Por hora" value={d.quotaHour} onChange={(v) => set({ quotaHour: v })} />

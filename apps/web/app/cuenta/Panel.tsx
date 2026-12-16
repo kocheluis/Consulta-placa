@@ -50,6 +50,8 @@ export interface EstadoPlan {
   remaining?: Ventanas;
   /** Reportes Completo obtenidos por esta cuenta desde siempre (cupo, paquete, compra o prueba). */
   completos?: number;
+  /** Horas en que repetir una placa no descuenta (período de Memoria de la consola). */
+  horasRepetir?: number;
 }
 
 function Stat({ label, value, hint, wide }: { label: string; value: ReactNode; hint: string; wide?: boolean }) {
@@ -123,7 +125,7 @@ function PlanCard({ plan, email }: { plan: EstadoPlan; email: string }) {
         )}
         {plan.enabled && (
           <p className="font-body text-[12.5px] leading-snug text-muted">
-            Abrir un reporte de esta lista no descuenta. Consultar otra vez la misma placa después de un día la actualiza y usa 1 consulta.
+            Abrir un reporte de esta lista no descuenta. Consultar otra vez la misma placa después de {plan.horasRepetir ?? 24} horas la actualiza y usa 1 consulta.
           </p>
         )}
       </div>

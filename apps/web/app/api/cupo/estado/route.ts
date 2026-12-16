@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { isAdminConfigured } from '@/lib/supabase/admin';
 import { getSessionCupo, getCupoStatus, contarCompletos } from '@/lib/cupo';
+import { horasSinDescuento } from '@/lib/plazo-cupo';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,5 +17,5 @@ export async function GET() {
   const completos = await contarCompletos(cupo.userId);
   if (!cupo.access.enabled) return NextResponse.json({ authed: true, enabled: false, packExpired: !!cupo.access.packExpired, pack: cupo.access.pack, completos });
   const status = await getCupoStatus(cupo.userId, cupo.access);
-  return NextResponse.json({ authed: true, ...status, completos });
+  return NextResponse.json({ authed: true, ...status, completos, horasRepetir: await horasSinDescuento() });
 }

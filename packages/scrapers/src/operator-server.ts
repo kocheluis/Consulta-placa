@@ -14,6 +14,7 @@ import { killEngineChrome } from './operator/chrome-path.js';
 import { getQueue, type Pedido } from './operator/queue.js';
 import { toWebReport } from './operator/report-transform.js';
 import { safeFetch } from './operator/http.js';
+import { publicarAjustesWeb } from './operator/ajustes-web.js';
 import { publishReport, fetchReport, fetchReportsMeta, fetchPublishedReports, saveUserSnapshot, purgeExpiredSnapshots } from './operator/report-store.js';
 import { scrapeSunarpViaCdp } from './operator/cdp-sunarp.js';
 import { relayNext, relayResult, fiseRelayStatus } from './operator/fise-relay.js';
@@ -120,6 +121,22 @@ const activeAuto = (): string[] => (autoSourcesOverride && autoSourcesOverride.l
 // fallaron o faltan. Persistido. Distinto del dedup por-dueño (tryReuseReport): este es por-fuente.
 let memoryEnabled = metaGet<boolean>('memory_enabled') ?? false;
 let memoryTtlH = Math.max(1, Number(metaGet<number>('memory_ttl_hours') ?? 24));
+// El mismo período decide cuándo repetir una placa le vuelve a descontar al cliente → se publica para la web.
+const horasCobro = (): number => (memoryEnabled ? memoryTtlH : 24);
+let plazoPublicado = false;
+async function publicarPlazo(): Promise<boolean> {
+  const horas = horasCobro();
+  try {
+    await publicarAjustesWeb({ horasMemoria: horas });
+    plazoPublicado = true;
+  } catch (e) {
+    plazoPublicado = false;
+    console.warn(`[memoria] no se pudo avisar a la web el plazo de ${horas} h (reintento en 5 min):`, (e as Error).message);
+    setTimeout(() => { if (!plazoPublicado) void publicarPlazo(); }, 300_000).unref();
+  }
+  return plazoPublicado;
+}
+void publicarPlazo();
 const reuseResults = new Map<string, OperatorSourceResult[]>(); // job.id → fuentes reusadas a fusionar en finalizeJob
 // Delay MÍNIMO antes de entregar un reporte REUSADO por memoria a un CLIENTE (perceived-work: un reporte
 // que aparece al instante desde caché de otro usuario se ve "regalado"). Se SALTA si es un pedido del
@@ -1264,14 +1281,15 @@ const server = createServer(async (req, res) => {
     }
     // Memoria (reúso parcial por fuente). GET → estado; POST {enabled,ttlHours} → fija y persiste.
     if (path === '/api/memory' && req.method === 'GET') {
-      return sendJson(res, 200, { enabled: memoryEnabled, ttlHours: memoryTtlH, options: [24, 36, 48, 60] });
+      return sendJson(res, 200, { enabled: memoryEnabled, ttlHours: memoryTtlH, options: [24, 36, 48, 60], horasCobro: horasCobro(), plazoPublicado });
     }
     if (path === '/api/memory' && req.method === 'POST') {
       const body = await readBody(req);
       if (typeof body.enabled === 'boolean') { memoryEnabled = body.enabled; metaSet('memory_enabled', memoryEnabled); }
       if (body.ttlHours != null) { memoryTtlH = Math.max(1, Number(body.ttlHours) || 24); metaSet('memory_ttl_hours', memoryTtlH); }
       console.log(`[memoria] ${memoryEnabled ? 'ON' : 'OFF'} · TTL ${memoryTtlH}h`);
-      return sendJson(res, 200, { enabled: memoryEnabled, ttlHours: memoryTtlH });
+      await publicarPlazo();
+      return sendJson(res, 200, { enabled: memoryEnabled, ttlHours: memoryTtlH, horasCobro: horasCobro(), plazoPublicado });
     }
 
     // Salud diaria de fuentes: estado/último resultado, configuración (placas testigo + hora) y corrida manual.
@@ -1968,7 +1986,7 @@ const HTML = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta n
       <span class="cl">＋ Nuevo pedido <span class="newtag">NUEVO</span></span>
       <div class="ffld"><label>Placa</label><input id="qplaca" class="pl" placeholder="ABC123" maxlength="8"></div>
       <div class="ffld"><label>Nivel</label>
-        <select id="qtier"><option value="BASIC">BASIC (gratis)</option><option value="PRO" selected>PRO</option><option value="ULTRA">ULTRA (IA)</option></select></div>
+        <select id="qtier"><option value="BASIC">Básico (gratis)</option><option value="ULTRA" selected>Completo</option></select></div>
       <div class="ffld"><label>WhatsApp</label><input id="qwa" placeholder="+51…" style="width:120px"></div>
       <div class="ffld"><label>Correo</label><input id="qmail" placeholder="cliente@…" style="width:150px"></div>
       <button class="ok" onclick="enqueue()">Encolar pedido</button>
@@ -1977,8 +1995,9 @@ const HTML = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta n
       <button class="sec srcbtn" onclick="toggleAutoSrc()">⚙ Fuentes del motor ▾</button>
       <span class="meta" id="autoSrcSummary"></span>
       <span style="flex:1 1 auto"></span>
-      <label class="memlbl" title="Con memoria ON, un pedido de una placa ya consultada dentro del período NO re-corre las fuentes buenas (se jalan del reporte guardado); solo re-corre las que fallaron o faltan."><input type="checkbox" id="memChk" onchange="saveMemory()"> 🧠 Memoria</label>
+      <label class="memlbl" title="Con memoria ON, un pedido de una placa ya consultada dentro del período NO re-corre las fuentes buenas (se jalan del reporte guardado); solo re-corre las que fallaron o faltan. El período también es el plazo para volver a descontar: si un cliente repite una placa después de esas horas, usa 1 consulta y recibe datos nuevos."><input type="checkbox" id="memChk" onchange="saveMemory()"> 🧠 Memoria</label>
       <select id="memTtl" onchange="saveMemory()" disabled title="Período de la memoria"><option value="24">24 h</option><option value="36">36 h</option><option value="48">48 h</option><option value="60">60 h</option></select>
+      <span class="meta" id="memNota" style="flex-basis:100%;text-align:right"></span>
     </div>
     <div id="autoSrcBox" style="display:none;margin-top:8px;padding:11px;border:1px solid var(--bd);border-radius:10px;background:var(--card2)"></div>
     <div id="engBars"><div class="prog2 idle"><div class="top"><span class="pl">Motor libre</span><span class="pc"></span></div><div class="st">Sin pedidos en proceso</div><div class="bw"><div class="bf"></div></div></div></div>
@@ -2011,7 +2030,7 @@ const HTML = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta n
     <div class="ftbar">
       <div class="ffld"><label>Placa</label><input class="pl" id="hf-placa" maxlength="8" placeholder="ABC123" oninput="hfInput()"></div>
       <div class="ffld"><label>Estado</label><select id="hf-estado" onchange="hfInput()"><option value="">Todos</option><option>pendiente</option><option>procesando</option><option>listo</option><option>entregado</option><option>error</option></select></div>
-      <div class="ffld"><label>Nivel</label><select id="hf-tier" onchange="hfInput()"><option value="">Todos</option><option>BASIC</option><option>PRO</option><option>ULTRA</option></select></div>
+      <div class="ffld"><label>Nivel</label><select id="hf-tier" onchange="hfInput()"><option value="">Todos</option><option value="BASIC">Básico</option><option value="COMPLETO">Completo</option></select></div>
       <div class="ffld"><label>Origen</label><select id="hf-origin" onchange="hfInput()"><option value="">Todos</option><option value="operador">operador</option><option value="servicio">servicio</option></select></div>
       <div class="ffld"><label>Usuario</label><input id="hf-user" style="width:140px" placeholder="correo / id" oninput="hfInput()"></div>
       <div class="ffld"><label>Fecha</label><div class="fseg" id="hf-fecha"><button data-v="hoy" onclick="setHFecha('hoy')">Hoy</button><button data-v="7d" onclick="setHFecha('7d')">7 d</button><button data-v="mes" onclick="setHFecha('mes')">Mes</button><button data-v="todo" class="on" onclick="setHFecha('todo')">Todo</button><button data-v="custom" onclick="setHFecha('custom')">Custom</button></div></div>
@@ -2053,10 +2072,10 @@ const HTML = `<!doctype html><html lang="es"><head><meta charset="utf-8"><meta n
     </div>
     <div class="mgrid">
       <div class="mcard"><h3>Limpios vs. con fallas</h3><div class="msub">Limpio = ninguna fuente en ERROR.</div><div class="donutwrap"><div class="donut" id="donut"></div><div class="dleg" id="donutLegend"></div></div></div>
-      <div class="mcard"><h3>Conversión BASIC → pago</h3><div class="msub">De las consultas gratis, cuántas pagaron un PRO/ULTRA de la misma placa.</div><div id="convBox"></div></div>
+      <div class="mcard"><h3>Conversión Básico → Completo</h3><div class="msub">De las consultas gratis, cuántas pasaron al Completo de la misma placa.</div><div id="convBox"></div></div>
       <div class="mcard"><h3>¿Qué fuentes fallan más?</h3><div class="msub">Errores por fuente en el ámbito.</div><div id="fails"></div></div>
       <div class="mcard"><h3>Tasa de éxito por fuente</h3><div class="msub">% de corridas OK (peor primero).</div><div id="successRate"></div></div>
-      <div class="mcard"><h3>Tipo de reporte</h3><div class="msub">BASIC / PRO / ULTRA · pago vs. gratis.</div><div id="tierBreak"></div></div>
+      <div class="mcard"><h3>Tipo de reporte</h3><div class="msub">Básico (gratis) vs. Completo.</div><div id="tierBreak"></div></div>
       <div class="mcard"><h3>Ranking de usuarios</h3><div class="msub">Quién genera más reportes (top 8).</div><div id="userRank"></div></div>
     </div>
     <div class="mcard" style="padding:0">
@@ -2248,7 +2267,7 @@ function loadHealth(){fetch('/api/health').then(function(r){return r.json()}).th
   if(cl){h+='<div class="mcard"><h3>Clientes · últimas 24 h</h3><div class="msub">'+(d.alerts.client?'🚨 Alarma por correo activa: cada reporte con error a un cliente avisa al instante (agrupado cada pocos minutos).':'🚨 Alarma a clientes SIN correo (falta RESEND_API_KEY / ALERT_EMAIL en placape.env) — solo queda en el log.')+'</div>'+
     '<div class="hrow"><b>'+cl.total+'</b> entregas · <b style="color:#15803D">'+cl.ok+'</b> completas · <b style="color:#B45309">'+cl.conError+'</b> con error · <b style="color:#B91C1C">'+cl.sinReporte+'</b> sin reporte · pagadas '+cl.pagados+' ('+cl.pagadosConProblema+' con problema)</div>'+
     ((cl.top||[]).length?'<div class="hrow meta">Fuentes que más fallaron a clientes: '+esc(cl.top.map(function(t){return t.source+' ×'+t.count}).join(', '))+'</div>':'')+
-    (cl.problemas||[]).slice(0,10).map(function(o){return '<div class="hrow"><b>'+esc(o.placa)+'</b> <span class="meta">'+esc(o.tier+' · '+o.origin+' · '+o.contact+' · '+fmtTime(o.at))+'</span> — <span style="color:'+(o.fatal?'#B91C1C':'#B45309')+'">'+(o.fatal?'SIN REPORTE: '+esc(o.fatalMsg||''):esc(o.failed.map(function(f){return f.source}).join(', ')))+'</span></div>'}).join('')+'</div>';}
+    (cl.problemas||[]).slice(0,10).map(function(o){return '<div class="hrow"><b>'+esc(o.placa)+'</b> <span class="meta">'+esc(nivelTxt(o.tier)+' · '+o.origin+' · '+o.contact+' · '+fmtTime(o.at))+'</span> — <span style="color:'+(o.fatal?'#B91C1C':'#B45309')+'">'+(o.fatal?'SIN REPORTE: '+esc(o.fatalMsg||''):esc(o.failed.map(function(f){return f.source}).join(', ')))+'</span></div>'}).join('')+'</div>';}
   h+='<div class="mcard"><h3>Infraestructura</h3>'+(run.infra||[]).filter(function(c){return !/^relay/.test(c.id);}).map(hrow).join('')+'</div>';
   if((run.security||[]).length){var kf=run.security.some(function(c){return c.id==='sec-keys'&&c.severity==='fail'});
     h+='<div class="mcard"><h3>Seguridad del VPS</h3>'+run.security.map(function(c){var s=HSEV[c.severity]||HSEV.warn;return '<div class="hrow"><b style="color:'+s[1]+'">'+s[0]+'</b> <b>'+esc(c.label)+'</b> <span class="meta">'+esc(c.detail)+'</span></div>';}).join('')+
@@ -2275,7 +2294,7 @@ function isoDate(ts){var d=new Date(ts);function z(n){return(n<10?'0':'')+n;}ret
 function filteredHist(){return HISTLIST.filter(function(p){
   if(HF.placa&&String(p.placa||'').toUpperCase().indexOf(HF.placa.toUpperCase())<0)return false;
   if(HF.estado&&p.estado!==HF.estado)return false;
-  if(HF.tier&&String(p.tier||'PRO').toUpperCase()!==HF.tier)return false;
+  if(HF.tier&&(String(p.tier||'PRO').toUpperCase()==='BASIC')!==(HF.tier==='BASIC'))return false;
   if(HF.origin&&((String(p.origin||'servicio').toLowerCase()==='operador')?'operador':'servicio')!==HF.origin)return false;
   if(HF.user){var u=(String(p.origin||'').toLowerCase()==='operador')?'operador':String(p.email||p.userId||p.whatsapp||'');if(u.toLowerCase().indexOf(HF.user.toLowerCase())<0)return false;}
   if(HF.fecha!=='todo'){var ts=histTs(p),now=Date.now();
@@ -2308,8 +2327,9 @@ function setHFecha(v){HF.fecha=v;var segs=document.querySelectorAll('#hf-fecha b
 function hfInput(){HF.placa=document.getElementById('hf-placa').value;HF.user=document.getElementById('hf-user').value;HF.estado=document.getElementById('hf-estado').value;HF.tier=document.getElementById('hf-tier').value;HF.origin=document.getElementById('hf-origin').value;var d=document.getElementById('hf-desde'),h=document.getElementById('hf-hasta');HF.desde=d?d.value:'';HF.hasta=h?h.value:'';HISTPAGE=0;renderHistory();}
 function clearHF(){HF={placa:'',estado:'',tier:'',origin:'',user:'',fecha:'todo',desde:'',hasta:''};['hf-placa','hf-user','hf-estado','hf-tier','hf-origin'].forEach(function(i){var e=document.getElementById(i);if(e)e.value='';});setHFecha('todo');}
 function pestado(e){return '<span class="pill p-'+esc(e)+'">'+esc(e)+'</span>';}
-// Badge de nivel (BASIC/PRO/ULTRA) y de origen (operador/servicio).
-function otier(t){var v=String(t||'PRO').toUpperCase();return '<span class="tg tg-'+esc(v)+'">'+esc(v)+'</span>';}
+// Badge de nivel y de origen. Internamente siguen BASIC/PRO/ULTRA; al cliente se le venden dos: Básico y Completo.
+function nivelTxt(t){return String(t||'PRO').toUpperCase()==='BASIC'?'Básico':'Completo';}
+function otier(t){var v=nivelTxt(t);return '<span class="tg tg-'+(v==='Básico'?'BASIC':'PRO')+'"'+(String(t||'PRO').toUpperCase()==='PRO'?' title="Nivel PRO anterior: sin análisis de IA"':'')+'>'+v+'</span>';}
 function oorigen(o){var v=(String(o||'servicio').toLowerCase()==='operador')?'operador':'servicio';return '<span class="tg og-'+esc(v)+'">'+esc(v)+'</span>';}
 // Índice del reporte VIVO de la placa: id (= pedido que lo generó) + hora de generación + si ESTE
 // pedido es el que produjo el reporte publicado (● vivo · ○ lo generó otro pedido de la placa). La
@@ -2565,7 +2585,7 @@ function renderWebReport(rep){var v=rep.vehicle,html='';
     (v.owner?'<div style="margin-top:8px;font-size:13px"><span style="color:#64748B">Propietario(s):</span> '+esc(v.owner.name)+'</div>':'')+'</div>';}
   var secs=(rep.sections||[]).filter(function(s){return s.kind!=='REGISTRAL'&&s.status!=='COMING_SOON'});
   html+='<div class="cards">'+secs.map(function(s){return '<div class="card"><h3>'+esc(KIND_LABEL[s.kind]||s.kind)+secBadge(s.status)+'</h3><div class="sum">'+sectionSummary(s)+'</div></div>';}).join('')+'</div>';
-  return '<div class="meta" style="margin-bottom:10px">Vista de lo que recibe el cliente. (BASIC: identidad/propietarios/SOAT · PRO/ULTRA: el resto.)</div>'+html;
+  return '<div class="meta" style="margin-bottom:10px">Vista de lo que recibe el cliente. (Básico: identidad/propietarios/SOAT · Completo: el resto.)</div>'+html;
 }
 // Re-generar = CREAR UN NUEVO pedido (sub-registro) de la misma placa/nivel, NO reusar la fila:
 // así cada generación queda con su propio creado/terminado/duración y su usuario (operador).
@@ -2574,11 +2594,11 @@ function requeuePedido(){if(!SELECTED){alert('Selecciona un pedido');return;}
   var tier=(cur&&cur.tier)||'PRO';
   log('↻ re-generando '+SELECTED+' ('+tier+') — nuevo registro …');
   fetch('/api/pedido',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({placa:SELECTED,tier:tier})})
-   .then(function(r){return r.json()}).then(function(x){if(x.error){log('✖ '+x.error);return;}log('↻ nuevo pedido #'+esc(x.id)+' ('+esc(x.tier||tier)+') — el motor lo tomará si está ENCENDIDO');loadHistory();}).catch(function(e){log('✖ '+e)});}
+   .then(function(r){return r.json()}).then(function(x){if(x.error){log('✖ '+x.error);return;}log('↻ nuevo pedido #'+esc(x.id)+' ('+nivelTxt(x.tier||tier)+') — el motor lo tomará si está ENCENDIDO');loadHistory();}).catch(function(e){log('✖ '+e)});}
 function enqueue(){var p=document.getElementById('qplaca').value.toUpperCase().replace(/[^A-Z0-9]/g,'');if(!p){alert('Pon una placa');return;}
   var tier=document.getElementById('qtier').value;
   fetch('/api/pedido',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({placa:p,tier:tier,whatsapp:document.getElementById('qwa').value,email:document.getElementById('qmail').value})})
-   .then(function(r){return r.json()}).then(function(x){log('＋ pedido '+esc(x.tier||tier)+' encolado: '+esc(x.placa)+' (#'+esc(x.id)+')');document.getElementById('qplaca').value='';loadHistory();}).catch(function(e){log('✖ '+e)});}
+   .then(function(r){return r.json()}).then(function(x){log('＋ pedido '+nivelTxt(x.tier||tier)+' encolado: '+esc(x.placa)+' (#'+esc(x.id)+')');document.getElementById('qplaca').value='';loadHistory();}).catch(function(e){log('✖ '+e)});}
 // ── Fuentes activas del motor automático (elegibles desde la consola) ──
 var AUTOSRC_TOTAL=0;
 function updAutoSummary(active,total,ovr){var s=document.getElementById('autoSrcSummary');if(s)s.textContent=active+' de '+total+' fuentes activas · '+(ovr?'personalizado':'por defecto');}
@@ -2586,7 +2606,7 @@ function loadAutoSources(){fetch('/api/auto-sources').then(function(r){return r.
   var active=o.active||[],all=o.all||[];AUTOSRC_TOTAL=all.length;
   document.getElementById('autoSrcBox').innerHTML=all.map(function(x){var on=active.indexOf(x.id)>=0;
     return '<label class="src" style="margin:0 12px 6px 0"><input type="checkbox" '+(on?'checked':'')+' value="'+esc(x.id)+'" onchange="saveAutoSources()"> '+esc(x.label)+'</label>';}).join('')+
-    '<div class="meta" style="margin-top:4px">Aplica a pedidos <b>PRO/ULTRA</b> nuevos (BASIC usa su combo fijo). Desmarca una fuente para que el motor no la corra.</div>';
+    '<div class="meta" style="margin-top:4px">Aplica a pedidos <b>Completo</b> nuevos (el Básico usa su combo fijo). Desmarca una fuente para que el motor no la corra.</div>';
   updAutoSummary(active.length,all.length,o.overridden);
 }).catch(function(){});}
 function toggleAutoSrc(){var b=document.getElementById('autoSrcBox');b.style.display=(b.style.display==='none')?'block':'none';if(b.style.display==='block')loadAutoSources();}
@@ -2594,14 +2614,15 @@ function saveAutoSources(){var c=[].slice.call(document.querySelectorAll('#autoS
   fetch('/api/auto-sources',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sources:c})})
    .then(function(r){return r.json()}).then(function(o){var a=o.active||[];log('⚙ fuentes del motor: '+a.length+' activas ('+a.join(', ')+')');updAutoSummary(a.length,AUTOSRC_TOTAL,o.overridden);}).catch(function(e){log('✖ '+e)});}
 // ── Memoria (reúso parcial por fuente dentro del TTL) ──
+function memNota(o){var n=document.getElementById('memNota');if(!n)return;n.textContent=o.plazoPublicado?('Si un cliente repite una placa después de '+o.horasCobro+' h, descuenta 1 consulta y trae datos nuevos.'):'La web todavía no recibió este plazo; se reintenta cada 5 min. Mientras tanto usa el anterior.';n.style.color=o.plazoPublicado?'':'var(--err)';}
 function loadMemory(){fetch('/api/memory').then(function(r){return r.json()}).then(function(o){
   var chk=document.getElementById('memChk'),ttl=document.getElementById('memTtl');
-  chk.checked=!!o.enabled; ttl.value=String(o.ttlHours||24); ttl.disabled=!o.enabled;
+  chk.checked=!!o.enabled; ttl.value=String(o.ttlHours||24); ttl.disabled=!o.enabled; memNota(o);
 }).catch(function(){});}
 function saveMemory(){var en=document.getElementById('memChk').checked,ttl=parseInt(document.getElementById('memTtl').value,10)||24;
   document.getElementById('memTtl').disabled=!en;
   fetch('/api/memory',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({enabled:en,ttlHours:ttl})})
-   .then(function(r){return r.json()}).then(function(o){log('🧠 memoria '+(o.enabled?('ON · reusa fuentes buenas < '+o.ttlHours+'h, re-corre solo las fallidas'):'OFF (corre todas las fuentes)'));}).catch(function(e){log('✖ '+e)});}
+   .then(function(r){return r.json()}).then(function(o){memNota(o);log('🧠 memoria '+(o.enabled?('ON · reusa fuentes buenas < '+o.ttlHours+'h, re-corre solo las fallidas'):'OFF (corre todas las fuentes)'));}).catch(function(e){log('✖ '+e)});}
 
 // ── Lightbox de capturas ──
 function lbOpenImg(src,title){document.getElementById('lbTitle').textContent=title||'captura';document.getElementById('lbImg').src=src;document.getElementById('lbFoot').textContent=(src||'').split('?')[0];document.getElementById('lightbox').classList.add('on');}
@@ -2674,7 +2695,7 @@ function renderMDerived(){
     {c:'top',l:'Fuente que más falla',v:farr.length?farr[0].s:'—',s:farr.length?(farr[0].n+' · '+(FNOTE[farr[0].s]||'')):'sin fallas'},
     {c:'lat',l:'Latencia p95',v:fmtS(q(95)),s:'p50 '+fmtS(q(50))},
     {c:'cost',l:'Costo CapSolver',v:'S/ '+cost.toFixed(2),s:'~S/ '+(total?(cost/total).toFixed(3):'0')+'/rep'},
-    {c:'pay',l:'% pago (PRO+ULTRA)',v:paidPct+'%',s:paid+' de '+total}
+    {c:'pay',l:'% Completo',v:paidPct+'%',s:paid+' de '+total}
   ].map(function(k){return '<div class="kpi '+k.c+'"><div class="kl"><span class="sq"></span>'+k.l+'</div><div class="kv">'+k.v+'</div><div class="ks">'+esc(k.s)+'</div></div>';}).join('');
   var C=301.6,seg=(C*cleanPct/100);
   document.getElementById('donut').innerHTML='<svg width="120" height="120" viewBox="0 0 120 120"><circle cx="60" cy="60" r="48" fill="none" style="stroke:rgba(185,28,28,.5)" stroke-width="15"/><circle cx="60" cy="60" r="48" fill="none" style="stroke:#15803D" stroke-width="15" stroke-dasharray="'+seg.toFixed(1)+' '+(C-seg).toFixed(1)+'" stroke-dashoffset="0" transform="rotate(-90 60 60)" stroke-linecap="round"/></svg><div class="ct"><div class="p">'+cleanPct+'%</div><div class="l">limpios</div></div>';
@@ -2686,11 +2707,11 @@ function renderMDerived(){
   var sarr=Object.keys(runs).map(function(s){var r=runs[s],er=errs[s]||0;return{s:s,r:r,e:er,pc:r?((r-er)/r*100):100};}).sort(function(a,b){return a.pc-b.pc;});
   document.getElementById('successRate').innerHTML=sarr.length?sarr.map(function(x){var lv=x.pc>=95?'hi':(x.pc>=80?'mid':'lo');return '<div class="sbar"><span class="fn">'+esc(x.s)+'</span><div class="ft"><div class="sf '+lv+'" style="width:'+Math.max(8,x.pc)+'%">'+x.pc.toFixed(0)+'%</div></div><span class="smeta">'+x.e+'/'+x.r+'</span></div>';}).join(''):'<div class="fempty" style="color:var(--faint)">Sin corridas en el ámbito.</div>';
   // tipo de reporte
-  var tc={BASIC:0,PRO:0,ULTRA:0};sc.forEach(function(e){tc[e.tier]=(tc[e.tier]||0)+1;});var tt=total||1;
+  var tc={BASIC:0,PRO:0};sc.forEach(function(e){tc[e.tier==='BASIC'?'BASIC':'PRO']++;});var tt=total||1;
   function tw(x){return tc[x]/tt*100;}function tpc(x){return Math.round(tw(x));}
   function tseg(cls,x){return '<div class="'+cls+'" style="width:'+tw(x)+'%">'+(tw(x)>=13?tpc(x)+'%':'')+'</div>';}
-  var tleg=[['BASIC','rgba(148,163,184,.55)'],['PRO','#1E3A8A'],['ULTRA','#6D28D9']].map(function(a){return '<div class="li"><span class="sw" style="background:'+a[1]+'"></span><span class="bar">'+a[0]+'</span><b>'+tc[a[0]]+'</b> · '+tpc(a[0])+'%</div>';}).join('');
-  document.getElementById('tierBreak').innerHTML=(total?('<div class="tstack">'+tseg('s-b','BASIC')+tseg('s-p','PRO')+tseg('s-u','ULTRA')+'</div>'):'')+'<div class="tleg">'+tleg+'</div><div class="paidnote">Pago (PRO+ULTRA): <b>'+paidPct+'%</b> · gratis: <b>'+(100-paidPct)+'%</b></div>';
+  var tleg=[['BASIC','rgba(148,163,184,.55)'],['PRO','#1E3A8A']].map(function(a){return '<div class="li"><span class="sw" style="background:'+a[1]+'"></span><span class="bar">'+nivelTxt(a[0])+'</span><b>'+tc[a[0]]+'</b> · '+tpc(a[0])+'%</div>';}).join('');
+  document.getElementById('tierBreak').innerHTML=(total?('<div class="tstack">'+tseg('s-b','BASIC')+tseg('s-p','PRO')+'</div>'):'')+'<div class="tleg">'+tleg+'</div>';
   // ranking usuarios
   var uc={};sc.forEach(function(e){var u=e.user||'—';uc[u]=(uc[u]||0)+1;});
   var uarr=Object.keys(uc).map(function(u){return{u:u,n:uc[u]};}).sort(function(a,b){return b.n-a.n;}).slice(0,8),umax=uarr.length?uarr[0].n:1;
@@ -2710,8 +2731,8 @@ function renderMDerived(){
   var basics=sc.filter(function(e){return e.tier==='BASIC';}),conv=basics.filter(function(e){return e.conv;});
   var crate=basics.length?Math.round(conv.length/basics.length*100):0,cw=basics.length?Math.max(6,conv.length/basics.length*100):0;
   var avgD=conv.length?(conv.reduce(function(a,e){return a+(e.convDelay||0);},0)/conv.length/DAYms):0;
-  document.getElementById('convBox').innerHTML='<div class="convtop"><div class="convpct">'+crate+'%</div><div class="convsub">de las consultas <b>BASIC</b> (gratis) pagaron luego un PRO/ULTRA de la misma placa</div></div>'+
-    '<div class="funnel"><div class="fstage"><span class="fst-l">BASIC gratis</span><div class="fst-bar"><div class="fst-fill base" style="width:100%">'+basics.length+'</div></div></div><div class="fstage"><span class="fst-l">Convirtieron</span><div class="fst-bar"><div class="fst-fill conv" style="width:'+cw+'%">'+conv.length+'</div></div></div></div>'+
+  document.getElementById('convBox').innerHTML='<div class="convtop"><div class="convpct">'+crate+'%</div><div class="convsub">de las consultas <b>Básico</b> (gratis) pasaron luego al Completo de la misma placa</div></div>'+
+    '<div class="funnel"><div class="fstage"><span class="fst-l">Básico gratis</span><div class="fst-bar"><div class="fst-fill base" style="width:100%">'+basics.length+'</div></div></div><div class="fstage"><span class="fst-l">Convirtieron</span><div class="fst-bar"><div class="fst-fill conv" style="width:'+cw+'%">'+conv.length+'</div></div></div></div>'+
     (conv.length?('<div class="paidnote">Convierten en <b>~'+avgD.toFixed(1)+' días</b> prom.</div>'):'<div class="paidnote">Sin conversiones en el ámbito.</div>');
   // registros del ámbito
   var recs=sc.slice().sort(function(a,b){return b.ts-a.ts;}),cap=80;

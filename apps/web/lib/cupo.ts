@@ -5,6 +5,7 @@
  * Server-only: cupo y conteo con el cliente admin (service_role) para que el usuario NO pueda
  * alterarlos. Fail-safe: si la migración 0009 aún no está aplicada, devuelve null (cupo desactivado).
  */
+import { horasSinDescuento } from './plazo-cupo';
 import { createAdminClient } from './supabase/admin';
 import { createClient } from './supabase/server';
 
@@ -100,14 +101,7 @@ async function hitAges(userId: string): Promise<number[]> {
 const countIn = (ages: number[], windowMs: number): number => ages.filter((a) => a <= windowMs).length;
 
 /**
- * Horas en que volver a pedir la misma placa NO descuenta (sigue siendo la misma consulta). Pasado ese plazo,
- * pedirla desde el buscador es una ACTUALIZACIÓN: descuenta 1 y trae datos nuevos. El reporte anterior se
- * sigue abriendo gratis desde "Mis reportes", tal como salió.
- */
-export const HORAS_DESBLOQUEO = 24;
-
-/**
- * ¿Esta cuenta YA gastó una consulta en esta placa (últimas 24 h)? El reporte es uno por placa y puede
+ * ¿Esta cuenta YA gastó una consulta en esta placa dentro del plazo de la Memoria (lib/plazo-cupo)? El reporte es uno por placa y puede
  * haberlo generado otra persona: tener cupo no basta para ver su Completo, hay que haberlo consultado.
  */
 export async function placaDesbloqueada(userId: string, placa: string): Promise<boolean> {
@@ -116,7 +110,7 @@ export async function placaDesbloqueada(userId: string, placa: string): Promise<
     .select('id', { count: 'exact', head: true })
     .eq('user_id', userId)
     .eq('placa', placa)
-    .gte('created_at', new Date(Date.now() - HORAS_DESBLOQUEO * HOUR).toISOString());
+    .gte('created_at', new Date(Date.now() - (await horasSinDescuento()) * HOUR).toISOString());
   return !error && (count ?? 0) > 0;
 }
 
@@ -177,7 +171,7 @@ export interface CupoCheck {
  * Verifica el cupo y, si hay, REGISTRA la consulta (consume 1). Reporta qué ventana bloqueó y en
  * cuántos minutos se libera (cuando la consulta más antigua de esa ventana sale de ella). Cuenta-
  * luego-inserta como `freeConsultaRateOk`; bajo la baja concurrencia de estas cuentas la carrera es
- * despreciable. Si la cuenta ya consultó esa placa hace menos de 24 h NO vuelve a descontar.
+ * despreciable. Si la cuenta ya consultó esa placa dentro del plazo de la Memoria NO vuelve a descontar.
  */
 export async function checkAndRecordCupo(userId: string, access: CupoAccess, placa: string): Promise<CupoCheck> {
   if (await placaDesbloqueada(userId, placa)) {
@@ -284,7 +278,7 @@ export async function copiaPrevia(userId: string, placa: string): Promise<{ id: 
  * Encola (si hace falta) el reporte del nivel del cupo para una placa. Idempotente: 'ready' si ya
  * está, 'generating' si hay pedido activo, 'queued' si lo encola. NO cobra (ya consumió cupo). Reusa
  * la cola `pedidos` del motor; marca `origin='cupo'` para trazabilidad.
- * `cobrada` = esta consulta descontó saldo: si el reporte guardado tiene 24 h o más, o es el mismo que la
+ * `cobrada` = esta consulta descontó saldo: si el reporte guardado ya pasó el plazo de la Memoria, o es el mismo que la
  * cuenta ya recibió, se pide uno NUEVO (`origin='actualizacion'`: el motor no reutiliza nada).
  */
 export async function enqueueCupoConsulta(
@@ -301,7 +295,7 @@ export async function enqueueCupoConsulta(
     const sb = createAdminClient();
     const { data: rep } = await sb.from('reportes').select('report').eq('placa', placa).maybeSingle();
     const gen = (rep?.report as { generatedAt?: string } | undefined)?.generatedAt ?? '';
-    const viejo = !!gen && Date.now() - Date.parse(gen) >= HORAS_DESBLOQUEO * HOUR;
+    const viejo = !!gen && Date.now() - Date.parse(gen) >= (await horasSinDescuento()) * HOUR;
     const actualizar = !!gen && (cobrada
       ? viejo || (await yaTieneVersion(userId, placa, gen))
       : await actualizacionFallida(userId, placa));

@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 type Row = Record<string, unknown>;
-const db = vi.hoisted(() => ({ t: {} as Record<string, Array<Record<string, unknown>>> }));
+const db = vi.hoisted(() => ({ horas: 24, t: {} as Record<string, Array<Record<string, unknown>>> }));
 
 // Doble mínimo de supabase-js: filtra tablas en memoria (solo lo que usa lib/cupo).
+vi.mock('./plazo-cupo', () => ({ horasSinDescuento: async () => db.horas }));
 vi.mock('./supabase/server', () => ({ createClient: async () => ({}) }));
 vi.mock('./supabase/admin', () => ({
   createAdminClient: () => ({
@@ -45,7 +46,7 @@ const consultar = async (user = 'yo') => {
   return enqueueCupoConsulta(user, null, 'ABC123', 'ULTRA', null, !q.repetida);
 };
 
-beforeEach(() => { db.t = {}; });
+beforeEach(() => { db.t = {}; db.horas = 24; });
 
 describe('cupo por placa', () => {
   it('sin haber consultado la placa, tener cupo no da el Completo', async () => {
@@ -92,6 +93,17 @@ describe('consulta de actualización', () => {
     db.t.reportes_usuario = [{ user_id: 'yo', placa: 'ABC123', tier: 'ULTRA', gen }];
     expect(await consultar()).toBe('queued');
     expect(pedidos()[0]!.origin).toBe('actualizacion');
+  });
+  it('el plazo es el de la Memoria de la consola', async () => {
+    db.horas = 48;
+    db.t.consulta_hits = [hit('yo', 47)];
+    reporte(47);
+    expect(await consultar()).toBe('ready');
+    expect(hits()).toHaveLength(1);
+    db.t.consulta_hits = [hit('yo', 49)];
+    reporte(49);
+    expect(await consultar()).toBe('queued');
+    expect(hits()).toHaveLength(2);
   });
   it('si otra persona lo acaba de generar, se entrega ese al instante', async () => {
     db.t.consulta_hits = [hit('yo', 72)];

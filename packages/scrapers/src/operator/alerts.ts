@@ -26,6 +26,9 @@ export interface ClientOutcome {
   failed: Array<{ source: string; summary: string; dependency: boolean }>;
 }
 
+/** Nombre comercial del nivel: el cliente solo conoce Básico y Completo. */
+const nivelTxt = (tier: string): string => (tier === 'BASIC' ? 'Básico' : 'Completo');
+
 export type AlertLevel = 'ok' | 'alerta' | 'critico';
 
 const isGood = (status: string): boolean => status === 'ENCONTRADO' || status === 'SIN_REGISTRO';
@@ -97,7 +100,7 @@ export function renderClientAlertEmail(outcomes: ClientOutcome[], consoleUrl?: s
     + `${crit ? ` · ${crit} SIN reporte` : ''}${top.length ? ` · ${top.map((t) => t.source).join(', ')}` : ''}`;
   const line = (o: ClientOutcome): string => {
     const what = o.fatal ? `SIN REPORTE (${o.fatalMsg ?? 'ninguna fuente respondió'})` : `${o.failed.length}/${o.total} fuentes con error`;
-    return `${o.placa} · ${o.tier}${o.paid ? ' (pago)' : ''} · ${o.origin} · ${o.contact} · ${what} · pedido ${o.pedidoId}`;
+    return `${o.placa} · ${nivelTxt(o.tier)}${o.paid ? ' (pago)' : ''} · ${o.origin} · ${o.contact} · ${what} · pedido ${o.pedidoId}`;
   };
   const text = [
     `${outcomes.length} entrega(s) a clientes con problemas:`, '',
@@ -107,7 +110,7 @@ export function renderClientAlertEmail(outcomes: ClientOutcome[], consoleUrl?: s
   const html = `<div style="font:14px/1.5 system-ui,sans-serif;color:#1F2733;max-width:720px">
 <h2 style="margin:0 0 8px">${LEVEL_ICON[level]} ${esc(subject.replace(/^\S+ PlacaPe · /, ''))}</h2>
 ${outcomes.map((o) => `<div style="border-top:1px solid #DCE2EC;padding:8px 0">
-<div><b>${esc(o.placa)}</b> · ${esc(o.tier)}${o.paid ? ' <b style="color:#B45309">(pago)</b>' : ''} · ${esc(o.origin)} · ${esc(o.contact)} · <span style="color:${o.fatal ? '#B91C1C' : '#B45309'};font-weight:700">${o.fatal ? 'SIN REPORTE' : `${o.failed.length}/${o.total} con error`}</span></div>
+<div><b>${esc(o.placa)}</b> · ${nivelTxt(o.tier)}${o.paid ? ' <b style="color:#B45309">(pago)</b>' : ''} · ${esc(o.origin)} · ${esc(o.contact)} · <span style="color:${o.fatal ? '#B91C1C' : '#B45309'};font-weight:700">${o.fatal ? 'SIN REPORTE' : `${o.failed.length}/${o.total} con error`}</span></div>
 <div style="color:#5D6B7E;font-size:12px">pedido ${esc(o.pedidoId)} · ${esc(o.at)}${o.fatal && o.fatalMsg ? ` · ${esc(o.fatalMsg)}` : ''}</div>
 ${o.failed.length ? `<ul style="margin:4px 0 0;padding-left:18px;font-size:13px">${o.failed.slice(0, 8).map((f) => `<li><b>${esc(f.source)}</b>${f.dependency ? ' <i>(dependencia)</i>' : ''}: <span style="color:#5D6B7E">${esc(f.summary)}</span></li>`).join('')}</ul>` : ''}
 </div>`).join('')}

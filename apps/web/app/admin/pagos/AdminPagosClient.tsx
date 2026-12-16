@@ -137,7 +137,7 @@ export function AdminPagosClient({ initial }: { initial: PendingPurchase[] }) {
               <div className="flex items-center gap-2">
                 <span className="font-mono text-sm font-bold tracking-wide text-foreground">{p.plate}</span>
                 <Badge tone={p.tier === 'ULTRA' ? 'brand' : 'info'} size="sm" icon={p.tier === 'ULTRA' ? 'bolt' : null}>
-                  {p.tier === 'ULTRA' ? 'Ultra' : 'Pro'}
+                  Completo
                 </Badge>
               </div>
 

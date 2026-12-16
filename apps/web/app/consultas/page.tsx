@@ -14,6 +14,7 @@ interface Estado {
   limits?: { hour: number; day: number; week: number };
   used?: { hour: number; day: number; week: number };
   remaining?: { hour: number; day: number; week: number };
+  horasRepetir?: number;
 }
 
 function CupoChip({ label, left, total }: { label: string; left: number; total: number }) {
@@ -121,7 +122,7 @@ export default function ConsultasPage() {
       <h1 className="font-heading text-[28px] font-extrabold tracking-tight text-foreground sm:text-[34px]">Consulta de placas</h1>
       <p className="mt-2 max-w-[60ch] text-[15px] leading-relaxed text-muted">
         Cada consulta genera un reporte <b>Completo</b> y descuenta 1 de tu cupo. Abrir un reporte
-        guardado en Mi cuenta no descuenta. Consultar otra vez la misma placa después de un día la actualiza y usa
+        guardado en Mi cuenta no descuenta. Consultar otra vez la misma placa después de {estado.horasRepetir ?? 24} horas la actualiza y usa
         1 consulta.
       </p>
 
