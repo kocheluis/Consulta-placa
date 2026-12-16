@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { createAdminClient, isAdminConfigured } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
+import { sinRepetidos } from '@/lib/historial-lista';
 
 export const dynamic = 'force-dynamic';
 
@@ -14,13 +15,17 @@ export async function GET() {
   if (!auth.user) return NextResponse.json({ error: 'auth_required' }, { status: 401 });
   const { data, error } = await createAdminClient()
     .from('reportes_usuario')
-    .select('id, placa, tier, created_at, expires_at')
+    .select('id, placa, tier, created_at, expires_at, gen:report->>generatedAt')
     .eq('user_id', auth.user.id)
     .gt('expires_at', new Date().toISOString())
     .order('created_at', { ascending: false })
     .limit(200);
-  if (error) return NextResponse.json({ items: [] }); // tabla aún no migrada → historial vacío
+  if (error) {
+    console.error('[historial] no se pudo leer:', error.message);
+    return NextResponse.json({ items: [] });
+  }
+  const filas = sinRepetidos((data ?? []) as unknown as Array<{ id: string; placa: string; tier: string; created_at: string; expires_at: string; gen: string | null }>);
   return NextResponse.json({
-    items: (data ?? []).map((r) => ({ id: r.id, plate: r.placa, tier: r.tier, createdAt: r.created_at, expiresAt: r.expires_at })),
+    items: filas.map((r) => ({ id: r.id, plate: r.placa, tier: r.tier, createdAt: r.created_at, expiresAt: r.expires_at })),
   });
 }
