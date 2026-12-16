@@ -8,17 +8,14 @@ import {
   signInWithProvider,
   getAccount,
   logout,
-  getMyReports,
   usingSupabase,
   type Account,
-  type ReportHistoryItem,
 } from '@/lib/account';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Icon } from '@/components/ui/Icon';
-import { Badge } from '@/components/ui/Badge';
 import { safeNext, rememberNext, takeNext } from '@/lib/next-path';
-import { PAQUETES, PRECIO_INDIVIDUAL, mensajePaquete, pedirPorWhatsApp, soles } from '@/lib/planes';
+import { AccountView, PanelCargando } from './Panel';
 
 type View = 'login' | 'register' | 'forgot';
 
@@ -130,217 +127,13 @@ function Divider({ label }: { label: string }) {
   );
 }
 
-/* ── Pantalla de cuenta (logueado) ────────────────────────────────── */
-const fmtDate = (iso: string): string => {
-  try {
-    return new Date(iso).toLocaleDateString('es-PE', { day: '2-digit', month: 'short', year: 'numeric' });
-  } catch {
-    return iso;
-  }
-};
-function ReportRow({ r }: { r: ReportHistoryItem }) {
-  const days = Math.max(0, Math.ceil((Date.parse(r.expiresAt) - Date.now()) / 86_400_000));
-  return (
-    <div className="flex items-center gap-3 border-t border-border px-4 py-3 first:border-t-0">
-      <div className="grid h-10 w-10 flex-none place-items-center rounded-lg bg-azul-50">
-        <Icon name="directions_car" className="text-[22px] text-primary" />
-      </div>
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-2">
-          <span className="font-mono text-sm font-bold tracking-wide text-foreground">{r.plate}</span>
-          <Badge tone={r.tier === 'ULTRA' ? 'brand' : r.tier === 'PRO' ? 'info' : 'neutral'} size="sm" icon={r.tier === 'ULTRA' ? 'bolt' : null}>
-            {r.tier === 'BASIC' ? 'Básico' : 'Completo'}
-          </Badge>
-        </div>
-        <p className="mt-0.5 font-body text-[13px] text-muted">
-          {fmtDate(r.createdAt)} · {days <= 1 ? 'vence hoy' : `disponible ${days} días más`}
-        </p>
-      </div>
-      <Button variant="ghost" size="sm" iconRight="arrow_forward" href={`/reporte/${r.plate}?snap=${r.id}`}>
-        Ver
-      </Button>
-    </div>
-  );
-}
-
-/** Plan de la cuenta: paquete mensual activo (quedan N, vence el…), vencido, o sin paquete (pide uno). */
-function PlanStatus({ email }: { email: string | null }) {
-  type Estado = {
-    enabled?: boolean;
-    packExpired?: boolean;
-    pack?: { name: string; total: number; expiresAt: string; remaining?: number } | null;
-  };
-  const [st, setSt] = useState<Estado | null>(null);
-  useEffect(() => {
-    fetch('/api/cupo/estado', { cache: 'no-store' })
-      .then((r) => (r.ok ? r.json() : {}))
-      .then((d: Estado) => setSt(d))
-      .catch(() => setSt({}));
-  }, []);
-  if (!st) return null;
-  const vence = st.pack?.expiresAt ? new Date(st.pack.expiresAt).toLocaleDateString('es-PE', { day: 'numeric', month: 'long' }) : null;
-  return (
-    <div className="mt-3 flex flex-col gap-2">
-      {st.enabled && st.pack ? (
-        <>
-          <Badge tone="success" icon="workspace_premium">Paquete {st.pack.name}</Badge>
-          <p className="font-body text-[13px] leading-snug text-muted">
-            Te quedan <strong className="text-foreground">{st.pack.remaining ?? st.pack.total}</strong> consultas Completo. Vence el {vence}; no se acumula.
-          </p>
-        </>
-      ) : st.enabled ? (
-        <Badge tone="success" icon="workspace_premium">Cupo de consultas activo</Badge>
-      ) : (
-        <>
-          <Badge tone="neutral" icon={null}>{st.packExpired ? `Tu paquete venció el ${vence}` : 'Cuenta gratuita'}</Badge>
-          <p className="font-body text-[13px] leading-snug text-muted">
-            Básico gratis en cualquier placa. El reporte Completo cuesta {soles(PRECIO_INDIVIDUAL)} por placa (el primero es gratis), o pide un paquete mensual.
-          </p>
-          <div className="flex flex-wrap gap-2">
-            {PAQUETES.map((p) => (
-              <a key={p.id} href={pedirPorWhatsApp(mensajePaquete(p, email))} target="_blank" rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 rounded-md border border-border px-2.5 py-1 font-body text-[12.5px] font-semibold text-primary hover:bg-azul-50">
-                <Icon name="chat" className="text-[15px]" /> {p.consultas} consultas · {soles(p.precio)}
-              </a>
-            ))}
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
-function AccountView({ account, onLogout }: { account: Account; onLogout: () => void }) {
-  const [reports, setReports] = useState<ReportHistoryItem[] | null>(null);
-  const [isAdmin, setIsAdmin] = useState(false);
-  useEffect(() => {
-    getMyReports().then(setReports).catch(() => setReports([]));
-    // ¿Esta cuenta es admin? El servidor decide (ADMIN_EMAILS es server-only);
-    // si lo es, mostramos el acceso al panel de confirmación de pagos Yape.
-    fetch('/api/admin/me')
-      .then((r) => (r.ok ? r.json() : { isAdmin: false }))
-      .then((d) => setIsAdmin(Boolean(d?.isAdmin)))
-      .catch(() => setIsAdmin(false));
-  }, []);
-
-  const firstName = account.fullName?.trim().split(/\s+/)[0];
-  const paid = reports ?? [];
-
-  return (
-    <div className="mx-auto max-w-[960px] px-4 py-12 sm:px-6">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <h1 className="font-heading text-[26px] font-extrabold tracking-tight text-foreground">
-            Hola{firstName ? `, ${firstName}` : ''}
-          </h1>
-          <p className="font-body text-sm text-muted">Tus reportes y datos de cuenta.</p>
-        </div>
-        <Button variant="secondary" size="sm" icon="add" href="/">
-          Nueva consulta
-        </Button>
-      </div>
-
-      <div className="grid items-start gap-5 lg:grid-cols-[1fr_300px]">
-        {/* Mis reportes */}
-        <div className="order-2 lg:order-1">
-          <h2 className="mb-3 font-heading text-lg font-bold text-foreground">Mis reportes</h2>
-          <div className="overflow-hidden rounded-xl border border-border bg-surface shadow-sm">
-            {reports === null ? (
-              <div className="p-8 text-center font-body text-sm text-muted">Cargando…</div>
-            ) : paid.length > 0 ? (
-              paid.map((r) => <ReportRow key={r.id} r={r} />)
-            ) : (
-              <div className="px-6 py-12 text-center">
-                <div className="mx-auto mb-3 grid h-12 w-12 place-items-center rounded-full bg-azul-50">
-                  <Icon name="description" className="text-[24px] text-primary" />
-                </div>
-                <p className="font-body font-semibold text-foreground">Aún no tienes consultas en tu historial</p>
-                <p className="mx-auto mt-1 max-w-xs font-body text-sm text-muted">
-                  Cada reporte que consultes queda guardado aquí, tal como salió, durante 30 días.
-                </p>
-                <div className="mt-4">
-                  <Button variant="accent" size="sm" href="/" iconRight="arrow_forward">
-                    Consultar una placa
-                  </Button>
-                </div>
-              </div>
-            )}
-          </div>
-          {!usingSupabase && (
-            <p className="mt-3 font-body text-[12px] text-slate-400">
-              El historial real se activa con Supabase configurado.
-            </p>
-          )}
-        </div>
-
-        {/* Datos de cuenta */}
-        <aside className="order-1 flex flex-col gap-4 lg:order-2 lg:sticky lg:top-20">
-          <div className="rounded-xl border border-border bg-surface p-5 shadow-sm">
-            {account.fullName && (
-              <>
-                <p className="font-body text-xs font-semibold uppercase tracking-wide text-slate-400">Nombre</p>
-                <p className="mb-3 font-body font-semibold text-foreground">{account.fullName}</p>
-              </>
-            )}
-            <p className="font-body text-xs font-semibold uppercase tracking-wide text-slate-400">Correo</p>
-            <p className="break-all font-body font-semibold text-foreground">{account.email}</p>
-            <PlanStatus email={account.email} />
-            <button
-              onClick={onLogout}
-              className="mt-4 inline-flex items-center gap-1.5 font-body text-sm font-semibold text-accent hover:underline cursor-pointer"
-            >
-              <Icon name="logout" className="text-[18px]" />
-              Cerrar sesión
-            </button>
-          </div>
-
-          {isAdmin && (
-            <div className="rounded-xl border border-azul-200 bg-azul-50 p-5 shadow-sm">
-              <div className="mb-2 flex items-center gap-2">
-                <span className="grid h-8 w-8 flex-none place-items-center rounded-lg bg-azul-100 text-primary">
-                  <Icon name="admin_panel_settings" className="text-[20px]" />
-                </span>
-                <p className="font-heading text-sm font-bold text-foreground">Administración</p>
-              </div>
-              <p className="mb-3 font-body text-[13px] leading-snug text-muted">
-                Confirma o rechaza los pagos por Yape/Plin que están a la espera de validación.
-              </p>
-              <Button variant="primary" size="sm" block href="/admin/pagos" iconRight="arrow_forward">
-                Confirmar pagos Yape
-              </Button>
-            </div>
-          )}
-
-          {isAdmin && (
-            <div className="rounded-xl border border-azul-200 bg-azul-50 p-5 shadow-sm">
-              <div className="mb-2 flex items-center gap-2">
-                <span className="grid h-8 w-8 flex-none place-items-center rounded-lg bg-azul-100 text-primary">
-                  <Icon name="manage_accounts" className="text-[20px]" />
-                </span>
-                <p className="font-heading text-sm font-bold text-foreground">Gestión de usuarios</p>
-              </div>
-              <p className="mb-3 font-body text-[13px] leading-snug text-muted">
-                Activa los paquetes mensuales (20 o 50 consultas) que te piden por WhatsApp.
-              </p>
-              <Button variant="primary" size="sm" block href="/admin/usuarios" iconRight="arrow_forward">
-                Activar paquetes
-              </Button>
-            </div>
-          )}
-
-          <Link href="/" className="font-body text-sm text-muted hover:text-foreground">
-            ← Volver al inicio
-          </Link>
-        </aside>
-      </div>
-    </div>
-  );
-}
-
 /* ── Pantalla principal ───────────────────────────────────────────── */
 export default function CuentaPage() {
   const [view, setView] = useState<View>('login');
-  const [account, setAccount] = useState<Account | null>(null);
+  // undefined = comprobando la sesión. Sin ese tercer estado se veía el formulario de acceso un instante
+  // aunque la persona ya hubiera entrado.
+  const [account, setAccount] = useState<Account | null | undefined>(undefined);
+  const [leaving, setLeaving] = useState(false);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [nombres, setNombres] = useState('');
@@ -358,13 +151,15 @@ export default function CuentaPage() {
     const n = safeNext(qs.get('next'));
     if (n) { setNext(n); rememberNext(n); }
     if (qs.get('view') === 'register') setView('register');
+    // Sin cookie de sesión no hay nada que esperar: formulario directo.
+    if (usingSupabase && !/(^|;\s*)sb-[^=]*auth-token/.test(document.cookie)) { setAccount(null); return; }
     getAccount().then(setAccount).catch(() => setAccount(null));
   }, []);
   // Con sesión iniciada, vuelve a lo que la persona quería hacer (su reporte), si lo había.
   useEffect(() => {
     if (!account) return;
     const dest = next ?? takeNext();
-    if (dest) { takeNext(); window.location.replace(dest); }
+    if (dest) { takeNext(); setLeaving(true); window.location.replace(dest); }
   }, [account, next]);
 
   const go = (v: View) => {
@@ -425,6 +220,8 @@ export default function CuentaPage() {
       setBusy(false);
     }
   };
+
+  if (account === undefined || leaving) return <PanelCargando />;
 
   if (account) {
     return (

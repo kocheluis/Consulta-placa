@@ -99,6 +99,28 @@ async function hitAges(userId: string): Promise<number[]> {
 
 const countIn = (ages: number[], windowMs: number): number => ages.filter((a) => a <= windowMs).length;
 
+/** Días en que una placa ya consultada se puede volver a abrir sin descontar (lo mismo que dura "Mis reportes"). */
+export const DIAS_DESBLOQUEO = 30;
+
+/**
+ * ¿Esta cuenta YA gastó una consulta en esta placa (últimos 30 días)? El reporte es uno por placa y puede
+ * haberlo generado otra persona: tener cupo no basta para ver su Completo, hay que haberlo consultado.
+ */
+export async function placaDesbloqueada(userId: string, placa: string): Promise<boolean> {
+  const { count, error } = await createAdminClient()
+    .from('consulta_hits')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', userId)
+    .eq('placa', placa)
+    .gte('created_at', new Date(Date.now() - DIAS_DESBLOQUEO * DAY).toISOString());
+  return !error && (count ?? 0) > 0;
+}
+
+/** Nivel que el cupo le da a la cuenta PARA ESA PLACA: el de su cupo si ya la consultó; si no, BASIC. */
+export async function nivelPorCupo(userId: string, access: CupoAccess, placa: string): Promise<'BASIC' | CupoTier> {
+  return access.enabled && (await placaDesbloqueada(userId, placa)) ? access.tier : 'BASIC';
+}
+
 /** Consultas hechas DENTRO del paquete actual (desde que se activó). */
 async function packHits(userId: string, pack: CupoPack): Promise<number> {
   const { count } = await createAdminClient()
@@ -107,6 +129,16 @@ async function packHits(userId: string, pack: CupoPack): Promise<number> {
     .eq('user_id', userId)
     .gte('created_at', pack.startsAt);
   return count ?? 0;
+}
+
+/** Reportes Completo obtenidos por la cuenta desde siempre: consultas de cupo/paquete + compras y prueba. */
+export async function contarCompletos(userId: string): Promise<number> {
+  const sb = createAdminClient();
+  const [hits, compras] = await Promise.all([
+    sb.from('consulta_hits').select('id', { count: 'exact', head: true }).eq('user_id', userId),
+    sb.from('purchases').select('id', { count: 'exact', head: true }).eq('user_id', userId).eq('status', 'paid'),
+  ]);
+  return (hits.count ?? 0) + (compras.count ?? 0);
 }
 
 /** Estado del cupo para la UI (NO consume). */
@@ -132,6 +164,8 @@ export interface CupoCheck {
   ok: boolean;
   window?: 'hora' | 'día' | 'semana' | 'paquete';
   resetInMin?: number;
+  /** true = ya había consultado esta placa: no se descontó. */
+  repetida?: boolean;
   remaining?: CupoWindows;
 }
 
@@ -139,9 +173,12 @@ export interface CupoCheck {
  * Verifica el cupo y, si hay, REGISTRA la consulta (consume 1). Reporta qué ventana bloqueó y en
  * cuántos minutos se libera (cuando la consulta más antigua de esa ventana sale de ella). Cuenta-
  * luego-inserta como `freeConsultaRateOk`; bajo la baja concurrencia de estas cuentas la carrera es
- * despreciable.
+ * despreciable. Si la cuenta ya consultó esa placa hace menos de 30 días NO vuelve a descontar.
  */
 export async function checkAndRecordCupo(userId: string, access: CupoAccess, placa: string): Promise<CupoCheck> {
+  if (await placaDesbloqueada(userId, placa)) {
+    return { ok: true, repetida: true, remaining: (await getCupoStatus(userId, access)).remaining };
+  }
   const sb = createAdminClient();
   const ages = await hitAges(userId);
   const hour = countIn(ages, HOUR);

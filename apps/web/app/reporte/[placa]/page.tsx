@@ -266,9 +266,10 @@ export default function ReportePage() {
 }
 
 /* ── CTA de consulta con CUPO: genera el reporte del nivel asignado usando 1 del cupo (sin pago) ── */
-function CupoConsultCTA({ placa, tier, onStarted }: { placa: string; tier: 'PRO' | 'ULTRA'; onStarted: () => void }) {
+function CupoConsultCTA({ placa, tier, onStarted, onBuy }: { placa: string; tier: 'PRO' | 'ULTRA'; onStarted: () => void; onBuy?: () => void }) {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [sinSaldo, setSinSaldo] = useState(false);
   const run = async () => {
     setLoading(true);
     setErr(null);
@@ -283,6 +284,7 @@ function CupoConsultCTA({ placa, tier, onStarted }: { placa: string; tier: 'PRO'
         onStarted(); // consumió 1 del cupo + encoló el reporte de su nivel → empieza el polling
         return;
       }
+      setSinSaldo(r.status === 429);
       setErr(d.error || 'No pudimos generar el reporte con tu cupo.');
     } catch {
       setErr('Hubo un problema de conexión. Inténtalo de nuevo.');
@@ -293,12 +295,18 @@ function CupoConsultCTA({ placa, tier, onStarted }: { placa: string; tier: 'PRO'
   return (
     <div className="flex flex-col items-center gap-2 text-center">
       <Button variant="accent" size="lg" icon="workspace_premium" onClick={run} disabled={loading}>
-        {loading ? 'Generando…' : 'Generar reporte Completo con mi paquete'}
+        {loading ? 'Abriendo…' : 'Ver reporte Completo · usa 1 consulta'}
       </Button>
       <p className="max-w-sm font-body text-[12.5px] leading-snug text-muted">
-        Usa 1 consulta de tu paquete (no se cobra). El reporte Completo se procesa en unos minutos.
+        Se descuenta 1 consulta de tu plan. Si hay que generarlo, tarda unos minutos. Volver a abrir esta placa no descuenta durante 30 días.
       </p>
-      {err && <p className="font-body text-sm text-danger">{err}</p>}
+      {err && <p className="font-body text-sm text-danger" role="alert">{err}</p>}
+      {sinSaldo && (
+        <div className="flex flex-wrap justify-center gap-2">
+          <Button variant="secondary" size="sm" href="/cuenta">Recargar consultas</Button>
+          {onBuy && <Button variant="ghost" size="sm" onClick={onBuy}>Comprar solo este reporte</Button>}
+        </div>
+      )}
     </div>
   );
 }
@@ -336,7 +344,7 @@ function FreeConsultaGate({ placa, onStarted, cupo }: { placa: string; onStarted
           tone="brand"
           icon="workspace_premium"
           title="Consulta con tu paquete"
-          description="Tu cuenta tiene un paquete de consultas activo. Genera el reporte Completo sin pagar; se descuenta 1 consulta."
+          description="Tu cuenta tiene un paquete de consultas activo. Abre el reporte Completo de esta placa sin pagar aparte."
           footer={`Placa ${formatPlateDisplay(placa)}`}
         >
           <CupoConsultCTA placa={placa} tier={cupo.tier} onStarted={onStarted} />
@@ -895,7 +903,8 @@ function PaidPanel({
   // Usuario con CUPO: su nivel ya viene desbloqueado, pero si el reporte todavía NO tiene datos PRO y
   // nada se está generando, ofrecemos GENERAR con su cupo (en vez de mostrar secciones vacías). Así el
   // usuario con cupo nunca ve el paywall/Yape — que es justo lo reportado.
-  if (cupo?.enabled && !proReady && !generating) {
+  // También si otra persona lo está generando: con `unlockedPro` en false aún no gastó su consulta aquí.
+  if (cupo?.enabled && !proReady && (!generating || !unlockedPro)) {
     return (
       <section className="overflow-hidden rounded-2xl border border-border bg-surface shadow-sm">
         <div className="flex items-center gap-3 border-b border-border px-5 py-4">
@@ -905,14 +914,14 @@ function PaidPanel({
           <div className="min-w-0 flex-1">
             <h2 className="font-heading text-lg font-extrabold tracking-tight text-foreground">Reporte Completo con tu paquete</h2>
             <p className="mt-0.5 font-body text-[13px] leading-snug text-muted">
-              Tu cuenta tiene un paquete de consultas activo. Genera el reporte Completo sin pagar.
+              Historial de dueños, papeletas, gravámenes, orden de captura y más, con tu plan activo.
             </p>
           </div>
           <Badge tone="info" size="sm" icon="workspace_premium">Paquete</Badge>
         </div>
         <div className="p-5">
           <div className="rounded-xl border border-dashed border-border bg-background px-4 py-6">
-            <CupoConsultCTA placa={report.placa} tier={cupo.tier} onStarted={onRefetch ?? onRetry} />
+            <CupoConsultCTA placa={report.placa} tier={cupo.tier} onStarted={onRefetch ?? onRetry} onBuy={() => onActivate('ULTRA')} />
           </div>
         </div>
       </section>

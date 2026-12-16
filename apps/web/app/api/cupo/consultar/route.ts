@@ -39,7 +39,7 @@ export async function POST(req: Request) {
 
   const status = await enqueueCupoConsulta(cupo.userId, cupo.email, placa, cupo.access.tier);
   return NextResponse.json(
-    { ok: status !== 'invalid', placa, status, tier: cupo.access.tier, remaining: q.remaining },
+    { ok: status !== 'invalid', placa, status, tier: cupo.access.tier, remaining: q.remaining, repetida: !!q.repetida },
     { status: status === 'invalid' ? 400 : 200 },
   );
 }

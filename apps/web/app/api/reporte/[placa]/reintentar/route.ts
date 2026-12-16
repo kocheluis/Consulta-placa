@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { createAdminClient, isAdminConfigured } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { getPaidTier, freeConsultaRateOk } from '@/lib/payments';
-import { getSessionCupo } from '@/lib/cupo';
+import { getSessionCupo, nivelPorCupo } from '@/lib/cupo';
 import { SectionStatus, TIER_RANK, type ReportTier, type Report } from '@app/shared';
 
 export const runtime = 'nodejs';
@@ -55,7 +55,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ placa: 
   } catch { /* sin sesión */ }
   try {
     const cupo = await getSessionCupo();
-    if (cupo?.access.enabled && TIER_RANK[cupo.access.tier] > TIER_RANK[tier as ReportTier]) tier = cupo.access.tier;
+    if (cupo) {
+      const porCupo = await nivelPorCupo(cupo.userId, cupo.access, placa); // solo si consultó esta placa
+      if (TIER_RANK[porCupo as ReportTier] > TIER_RANK[tier as ReportTier]) tier = porCupo;
+    }
   } catch { /* sin cupo */ }
 
   const { error } = await admin.from('pedidos').insert({ placa, estado: 'pendiente', tier, origin: 'reintento', user_id: userId, email });

@@ -14,7 +14,7 @@
 import crypto from 'node:crypto';
 import { TIER_RANK, type ReportTier } from '@app/shared';
 import { createAdminClient } from './supabase/admin';
-import { getUserCupo } from './cupo';
+import { getUserCupo, nivelPorCupo } from './cupo';
 import { getPaidTierByUserId } from './payments';
 import { sendEmail } from './email';
 import { normPhone, genOtp, hashOtp } from './bot-format';
@@ -68,15 +68,15 @@ export async function getBotUser(phone: string): Promise<BotUser | null> {
 }
 
 /**
- * Nivel que el número tiene DERECHO a ver de una placa. Toma el MAYOR entre: su cupo (si está vinculado
- * y habilitado) y lo que haya PAGADO para esa placa. Si no, BASIC. Se usa para recortar el reporte antes
+ * Nivel que el número tiene DERECHO a ver de una placa. Toma el MAYOR entre: su cupo (si está vinculado,
+ * habilitado y ya consultó esa placa) y lo que haya PAGADO para esa placa. Si no, BASIC. Se usa para recortar el reporte antes
  * de resumirlo: así un número BASIC no ve el resumen PRO/ULTRA que otro usuario ya generó.
  */
 export async function entitledBotTier(userId: string | null, placa?: string): Promise<'BASIC' | 'PRO' | 'ULTRA'> {
   if (!userId) return 'BASIC';
   let tier: 'BASIC' | 'PRO' | 'ULTRA' = 'BASIC';
   const access = await getUserCupo(userId);
-  if (access?.enabled) tier = access.tier;
+  if (access?.enabled) tier = placa ? await nivelPorCupo(userId, access, placa) : access.tier;
   if (placa) {
     const paid = await getPaidTierByUserId(userId, placa);
     if (TIER_RANK[paid as ReportTier] > TIER_RANK[tier as ReportTier]) tier = paid;

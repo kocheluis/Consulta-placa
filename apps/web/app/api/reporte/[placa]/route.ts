@@ -1,7 +1,7 @@
 import { after, NextResponse } from 'next/server';
 import { createAdminClient, isAdminConfigured } from '@/lib/supabase/admin';
 import { getPaidTier } from '@/lib/payments';
-import { getSessionCupo, refundCupoHits } from '@/lib/cupo';
+import { getSessionCupo, nivelPorCupo, refundCupoHits } from '@/lib/cupo';
 import { verifyPreviewToken } from '@/lib/preview-token';
 import { guardarEnHistorial } from '@/lib/historial';
 import { stripByTier, maskOwnerForAnon } from '@/lib/report-tier';
@@ -46,12 +46,13 @@ export async function GET(req: Request, { params }: { params: Promise<{ placa: s
 
   let tier: 'BASIC' | 'PRO' | 'ULTRA' = 'BASIC';
   try { tier = await getPaidTier(placa); } catch { /* anónimo → BASIC */ }
-  // Usuarios con CUPO asignado: ven su nivel (PRO/ULTRA) para cualquier placa (el cupo limita
-  // cuántas consultas GENERAN, no cuántas ven). Toma el mayor entre el pagado y el del cupo.
+  // Usuarios con CUPO: ven su nivel (PRO/ULTRA) solo en las placas que consultaron con su cupo. Si el
+  // reporte lo generó otra persona ven el Básico y la web les ofrece abrirlo por 1 consulta.
   let cupo: Awaited<ReturnType<typeof getSessionCupo>> = null;
   try { cupo = await getSessionCupo(); } catch { /* sin cupo → sin cambio */ }
-  if (cupo?.access.enabled && TIER_RANK[cupo.access.tier] > TIER_RANK[tier as ReportTier]) {
-    tier = cupo.access.tier;
+  if (cupo?.access.enabled) {
+    const porCupo = await nivelPorCupo(cupo.userId, cupo.access, placa).catch(() => 'BASIC' as const);
+    if (TIER_RANK[porCupo as ReportTier] > TIER_RANK[tier as ReportTier]) tier = porCupo;
   }
   // Se expone al cliente para que, si el reporte aún no cubre su nivel, la UI ofrezca GENERAR con su
   // cupo (POST /api/cupo/consultar) en vez del pago/Yape — sin esto un usuario con cupo veía el paywall.

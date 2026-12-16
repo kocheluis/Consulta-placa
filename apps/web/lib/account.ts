@@ -15,6 +15,8 @@ export interface Account {
   tier: Tier;
   isPro: boolean;
   isActive: boolean;
+  /** false = la cuenta entra solo con Google/Facebook (no hay contraseña que cambiar aquí). */
+  hasPassword?: boolean;
 }
 
 export interface RegisterResult {
@@ -66,7 +68,8 @@ async function sbGetAccount(): Promise<Account | null> {
     fullName = profile.full_name ?? fullName;
   }
 
-  return { id: user.id, email: user.email ?? '', fullName, tier, isPro: tier !== 'BASIC', isActive: true };
+  const providers = (user.app_metadata?.providers as string[] | undefined) ?? [];
+  return { id: user.id, email: user.email ?? '', fullName, tier, isPro: tier !== 'BASIC', isActive: true, hasPassword: !providers.length || providers.includes('email') };
 }
 
 /* ── Camino legado (mapeo a la forma de Account) ──────────────────── */
