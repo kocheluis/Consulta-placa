@@ -5,6 +5,9 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Icon } from '@/components/ui/Icon';
+import { whatsappUrl } from '@/lib/planes';
+
+const WHATSAPP = whatsappUrl('Hola PlacaPe, tengo una consulta.');
 
 const CATS = [
   { icon: 'search', title: 'Consultas y reportes' },
@@ -132,7 +135,12 @@ export default function AyudaPage() {
               Nuestro equipo te responde en horario de oficina, de lunes a sábado.
             </p>
             <div className="flex flex-col gap-2.5">
-              <Button variant="accent" block icon="mail" href="mailto:soporte@placape.pe">
+              {WHATSAPP && (
+                <Button variant="accent" block icon="chat" href={WHATSAPP}>
+                  Escribir por WhatsApp
+                </Button>
+              )}
+              <Button variant={WHATSAPP ? 'secondary' : 'accent'} block icon="mail" href="mailto:soporte@placape.pe">
                 Escribir un correo
               </Button>
             </div>

@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/Button';
 import { HeaderAccount } from '@/components/HeaderAccount';
 import { MobileMenu } from '@/components/MobileMenu';
 import { ScrollEdge } from '@/components/ScrollEdge';
+import { WhatsAppButton } from '@/components/WhatsAppButton';
 import './globals.css';
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL ?? 'https://placape.pe';
@@ -178,7 +179,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             ))}
           </div>
           <div className="border-t border-white/10">
-            <div className="mx-auto flex max-w-[1180px] flex-wrap justify-between gap-3 px-6 py-5 font-body text-[13px] text-azul-300 sm:px-8">
+            <div className="mx-auto flex max-w-[1180px] flex-wrap justify-between gap-3 px-6 pb-24 pt-5 font-body text-[13px] text-azul-300 sm:px-8">
               <span>
                 Información referencial de portales públicos oficiales. No constituye un certificado
                 oficial.
@@ -187,6 +188,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </div>
           </div>
         </footer>
+        <WhatsAppButton />
         <Analytics />
         <GoogleAnalytics />
       </body>

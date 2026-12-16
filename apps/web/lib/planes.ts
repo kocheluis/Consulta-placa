@@ -27,13 +27,17 @@ export const soles = (n: number): string => `S/ ${n.toFixed(2)}`;
 export const solesPorConsulta = (p: Paquete): string => soles(p.precio / p.consultas);
 
 /**
- * Enlace de WhatsApp para pedir un paquete. Número en NEXT_PUBLIC_WHATSAPP_NUMBER (solo dígitos, con
- * código de país, p. ej. 51987654321). Sin número configurado → correo de soporte como respaldo.
+ * Chat de WhatsApp con el mensaje escrito. Número en NEXT_PUBLIC_WHATSAPP_NUMBER (solo dígitos, con
+ * código de país, p. ej. 51987654321). Sin número configurado → null.
  */
-export function pedirPorWhatsApp(mensaje: string): string {
+export function whatsappUrl(mensaje: string): string | null {
   const num = (process.env.NEXT_PUBLIC_WHATSAPP_NUMBER ?? '').replace(/\D/g, '');
-  if (num) return `https://wa.me/${num}?text=${encodeURIComponent(mensaje)}`;
-  return `mailto:soporte@placape.pe?subject=${encodeURIComponent('Quiero un paquete de consultas')}&body=${encodeURIComponent(mensaje)}`;
+  return num ? `https://wa.me/${num}?text=${encodeURIComponent(mensaje)}` : null;
+}
+
+/** Enlace para pedir un paquete: WhatsApp o, sin número configurado, el correo de soporte. */
+export function pedirPorWhatsApp(mensaje: string): string {
+  return whatsappUrl(mensaje) ?? `mailto:soporte@placape.pe?subject=${encodeURIComponent('Quiero un paquete de consultas')}&body=${encodeURIComponent(mensaje)}`;
 }
 
 export const mensajePaquete = (p: Paquete, email?: string | null): string =>
