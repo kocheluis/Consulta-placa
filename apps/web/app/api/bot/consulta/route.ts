@@ -39,7 +39,7 @@ export async function POST(req: Request) {
       if (!chk.ok) {
         return NextResponse.json({ ok: false, status: 'cupo_exceeded', placa, tier: access.tier, window: chk.window, resetInMin: chk.resetInMin });
       }
-      const st = await enqueueCupoConsulta(bu.userId, bu.email, placa, access.tier, phone);
+      const st = await enqueueCupoConsulta(bu.userId, bu.email, placa, access.tier, phone, !chk.repetida);
       return NextResponse.json({ ok: true, status: st, placa, tier: access.tier, remaining: chk.remaining });
     }
   }

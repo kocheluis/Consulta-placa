@@ -123,7 +123,7 @@ function PlanCard({ plan, email }: { plan: EstadoPlan; email: string }) {
         )}
         {plan.enabled && (
           <p className="font-body text-[12.5px] leading-snug text-muted">
-            Cada placa descuenta 1 consulta. Volver a abrir una que ya consultaste no descuenta durante 30 días.
+            Abrir un reporte de esta lista no descuenta. Consultar otra vez la misma placa después de un día la actualiza y usa 1 consulta.
           </p>
         )}
       </div>

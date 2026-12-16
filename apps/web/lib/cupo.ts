@@ -99,11 +99,15 @@ async function hitAges(userId: string): Promise<number[]> {
 
 const countIn = (ages: number[], windowMs: number): number => ages.filter((a) => a <= windowMs).length;
 
-/** Días en que una placa ya consultada se puede volver a abrir sin descontar (lo mismo que dura "Mis reportes"). */
-export const DIAS_DESBLOQUEO = 30;
+/**
+ * Horas en que volver a pedir la misma placa NO descuenta (sigue siendo la misma consulta). Pasado ese plazo,
+ * pedirla desde el buscador es una ACTUALIZACIÓN: descuenta 1 y trae datos nuevos. El reporte anterior se
+ * sigue abriendo gratis desde "Mis reportes", tal como salió.
+ */
+export const HORAS_DESBLOQUEO = 24;
 
 /**
- * ¿Esta cuenta YA gastó una consulta en esta placa (últimos 30 días)? El reporte es uno por placa y puede
+ * ¿Esta cuenta YA gastó una consulta en esta placa (últimas 24 h)? El reporte es uno por placa y puede
  * haberlo generado otra persona: tener cupo no basta para ver su Completo, hay que haberlo consultado.
  */
 export async function placaDesbloqueada(userId: string, placa: string): Promise<boolean> {
@@ -112,7 +116,7 @@ export async function placaDesbloqueada(userId: string, placa: string): Promise<
     .select('id', { count: 'exact', head: true })
     .eq('user_id', userId)
     .eq('placa', placa)
-    .gte('created_at', new Date(Date.now() - DIAS_DESBLOQUEO * DAY).toISOString());
+    .gte('created_at', new Date(Date.now() - HORAS_DESBLOQUEO * HOUR).toISOString());
   return !error && (count ?? 0) > 0;
 }
 
@@ -173,7 +177,7 @@ export interface CupoCheck {
  * Verifica el cupo y, si hay, REGISTRA la consulta (consume 1). Reporta qué ventana bloqueó y en
  * cuántos minutos se libera (cuando la consulta más antigua de esa ventana sale de ella). Cuenta-
  * luego-inserta como `freeConsultaRateOk`; bajo la baja concurrencia de estas cuentas la carrera es
- * despreciable. Si la cuenta ya consultó esa placa hace menos de 30 días NO vuelve a descontar.
+ * despreciable. Si la cuenta ya consultó esa placa hace menos de 24 h NO vuelve a descontar.
  */
 export async function checkAndRecordCupo(userId: string, access: CupoAccess, placa: string): Promise<CupoCheck> {
   if (await placaDesbloqueada(userId, placa)) {
@@ -237,10 +241,51 @@ function reportCoversTier(report: unknown, tier: CupoTier): boolean {
   return coversPro && secs.some((s) => s.kind === 'IA' && s.status === 'AVAILABLE');
 }
 
+/** ¿La cuenta ya recibió ESTA versión del reporte (Completo)? Cobrarle otra vez por lo mismo no es actualizar. */
+async function yaTieneVersion(userId: string, placa: string, generatedAt: string): Promise<boolean> {
+  const { data } = await createAdminClient()
+    .from('reportes_usuario')
+    .select('gen:report->>generatedAt')
+    .eq('user_id', userId)
+    .eq('placa', placa)
+    .neq('tier', 'BASIC');
+  return ((data ?? []) as unknown as Array<{ gen: string | null }>).some((r) => r.gen === generatedAt);
+}
+
+/** ¿Su última actualización de esta placa terminó en error? Ya la pagó → volver a pedirla la reintenta gratis. */
+async function actualizacionFallida(userId: string, placa: string): Promise<boolean> {
+  const { data } = await createAdminClient()
+    .from('pedidos')
+    .select('estado, origin')
+    .eq('user_id', userId)
+    .eq('placa', placa)
+    .order('created_at', { ascending: false })
+    .limit(1);
+  const p = (data ?? [])[0] as { estado: string; origin: string | null } | undefined;
+  return p?.estado === 'error' && p.origin === 'actualizacion';
+}
+
+/** Última copia Completo vigente de esta placa en "Mis reportes" (para ofrecer verla sin gastar saldo). */
+export async function copiaPrevia(userId: string, placa: string): Promise<{ id: string; createdAt: string } | null> {
+  const { data } = await createAdminClient()
+    .from('reportes_usuario')
+    .select('id, created_at')
+    .eq('user_id', userId)
+    .eq('placa', placa)
+    .neq('tier', 'BASIC')
+    .gt('expires_at', new Date().toISOString())
+    .order('created_at', { ascending: false })
+    .limit(1);
+  const r = (data ?? [])[0] as { id: string; created_at: string } | undefined;
+  return r ? { id: r.id, createdAt: r.created_at } : null;
+}
+
 /**
  * Encola (si hace falta) el reporte del nivel del cupo para una placa. Idempotente: 'ready' si ya
  * está, 'generating' si hay pedido activo, 'queued' si lo encola. NO cobra (ya consumió cupo). Reusa
  * la cola `pedidos` del motor; marca `origin='cupo'` para trazabilidad.
+ * `cobrada` = esta consulta descontó saldo: si el reporte guardado tiene 24 h o más, o es el mismo que la
+ * cuenta ya recibió, se pide uno NUEVO (`origin='actualizacion'`: el motor no reutiliza nada).
  */
 export async function enqueueCupoConsulta(
   userId: string,
@@ -248,19 +293,25 @@ export async function enqueueCupoConsulta(
   plateRaw: string,
   tier: CupoTier,
   whatsapp?: string | null,
+  cobrada = false,
 ): Promise<'queued' | 'generating' | 'ready' | 'invalid'> {
   const placa = (plateRaw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '');
   if (placa.length < 6 || placa.length > 7) return 'invalid';
   try {
     const sb = createAdminClient();
     const { data: rep } = await sb.from('reportes').select('report').eq('placa', placa).maybeSingle();
-    if (rep?.report && reportCoversTier(rep.report, tier)) return 'ready';
+    const gen = (rep?.report as { generatedAt?: string } | undefined)?.generatedAt ?? '';
+    const viejo = !!gen && Date.now() - Date.parse(gen) >= HORAS_DESBLOQUEO * HOUR;
+    const actualizar = !!gen && (cobrada
+      ? viejo || (await yaTieneVersion(userId, placa, gen))
+      : await actualizacionFallida(userId, placa));
+    if (rep?.report && reportCoversTier(rep.report, tier) && !actualizar) return 'ready';
     const { data: ped } = await sb
       .from('pedidos').select('id').eq('placa', placa).in('estado', ['pendiente', 'procesando']).limit(1);
     if (ped && ped.length) return 'generating';
     // `whatsapp` (opcional): lo pasa el bot para que la entrega (VPS → N8N_WEBHOOK_URL → WhatsApp)
     // llegue al número que pidió. La web no lo pasa (queda null, comportamiento previo).
-    await sb.from('pedidos').insert({ placa, estado: 'pendiente', tier, user_id: userId, email, origin: 'cupo', whatsapp: whatsapp ?? null });
+    await sb.from('pedidos').insert({ placa, estado: 'pendiente', tier, user_id: userId, email, origin: actualizar ? 'actualizacion' : 'cupo', whatsapp: whatsapp ?? null });
     return 'queued';
   } catch {
     return 'invalid';

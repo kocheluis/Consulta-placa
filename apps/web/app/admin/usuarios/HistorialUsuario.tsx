@@ -8,6 +8,7 @@ import type { ConsultaAdmin } from '@/lib/admin-historial-lista';
 const ORIGEN: Record<ConsultaAdmin['origen'], string> = {
   web: 'Pedido en la web',
   cupo: 'Cupo o paquete',
+  actualizacion: 'Actualización (cupo)',
   reintento: 'Reintento de fuentes',
   existente: 'Ya tenía reporte',
 };

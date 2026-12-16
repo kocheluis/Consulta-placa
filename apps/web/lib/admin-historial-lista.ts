@@ -9,7 +9,7 @@ export interface ConsultaAdmin {
   completo: boolean;
   fecha: string;
   /** De dónde salió: pedido pagado/gratis, cupo o paquete, reintento de fuentes, o reporte que ya existía. */
-  origen: 'web' | 'cupo' | 'reintento' | 'existente';
+  origen: 'web' | 'cupo' | 'actualizacion' | 'reintento' | 'existente';
   estado: 'entregado' | 'en_proceso' | 'error';
   /** Hasta cuándo lo ve el usuario en "Mis reportes"; null = no lo tiene (venció o no se guardó). */
   disponibleHasta: string | null;
@@ -31,7 +31,7 @@ export function unirConsultas(pedidos: PedidoFila[], copias: CopiaFila[]): Consu
       placa: p.placa,
       completo: (p.tier ?? 'PRO') !== 'BASIC',
       fecha: p.created_at,
-      origen: origen === 'cupo' || origen === 'reintento' ? origen : 'web',
+      origen: origen === 'cupo' || origen === 'reintento' || origen === 'actualizacion' ? origen : 'web',
       estado: p.estado === 'error' ? 'error' : p.estado === 'listo' || p.estado === 'entregado' ? 'entregado' : 'en_proceso',
       disponibleHasta: porPedido.get(p.id)?.expires_at ?? null,
     };

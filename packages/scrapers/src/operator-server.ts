@@ -388,6 +388,9 @@ async function planErrorRetry(placa: string): Promise<{ rerun: string[]; reuse: 
   return computeErrorRetryPlan(raw.results, OPERATOR_SOURCES.map((s) => s.id), MEMORY_NO_RERUN);
 }
 const esReintento = (p: Pedido): boolean => String(p.origin ?? '').toLowerCase() === 'reintento';
+/** ACTUALIZACIÓN pagada con cupo (`origin='actualizacion'`): el usuario gastó saldo para tener datos NUEVOS
+ *  → salta memoria y dedup, que le devolverían el reporte que ya tenía. */
+const esActualizacion = (p: Pedido): boolean => String(p.origin ?? '').toLowerCase() === 'actualizacion';
 
 /**
  * Delay mínimo antes de ENTREGAR un reporte reusado por memoria. 0 = sin espera (entrega directa):
@@ -433,7 +436,7 @@ async function processPedido(p: Pedido): Promise<void> {
   let sources = p.tier === 'BASIC' ? BASIC_SOURCES : activeAuto();
   let reuse: OperatorSourceResult[] = [];
   const tier = (p.tier as string) ?? 'PRO';
-  const force = forceReprocess.delete(String(p.id));
+  const force = forceReprocess.delete(String(p.id)) || esActualizacion(p);
   console.log(`[motor-auto] atendiendo pedido ${p.id} · ${p.placa} · tier=${tier}${force ? ' · FORCE' : ''} · ${sources.length} fuentes`);
   await queue.setProcessing(p.id);
   if (esReintento(p)) {
@@ -584,7 +587,7 @@ async function processBatch(pedidos: Pedido[]): Promise<void> {
   for (const p of pedidos) {
     const tier = (p.tier as string) ?? 'PRO';
     pedidoById.set(String(p.id), p);
-    const force = forceReprocess.delete(String(p.id));
+    const force = forceReprocess.delete(String(p.id)) || esActualizacion(p);
     let sources = tier === 'BASIC' ? BASIC_SOURCES : activeAuto();
     if (esReintento(p)) {
       // REINTENTO del usuario: SOLO los errores del reporte guardado (salta el dedup por dueño).
@@ -694,7 +697,7 @@ function startContinuousRunner(): void {
         const [p] = await queue.claimBatch(1); // claim atómico → ya queda 'procesando'
         if (!p) break;
         const tier = (p.tier as string) ?? 'PRO';
-        const force = forceReprocess.delete(String(p.id));
+        const force = forceReprocess.delete(String(p.id)) || esActualizacion(p);
         const fullSources = tier === 'BASIC' ? BASIC_SOURCES : activeAuto();
         let jobSources: string[] = [...fullSources];
         let reuse: OperatorSourceResult[] = [];

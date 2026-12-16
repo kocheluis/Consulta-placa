@@ -260,13 +260,14 @@ export default function ReportePage() {
       serverTier={state.tier}
       serverCupo={state.cupo}
       generating={state.generating}
+      updating={state.updating}
       snapshot={state.snapshot}
     />
   );
 }
 
 /* ── CTA de consulta con CUPO: genera el reporte del nivel asignado usando 1 del cupo (sin pago) ── */
-function CupoConsultCTA({ placa, tier, onStarted, onBuy }: { placa: string; tier: 'PRO' | 'ULTRA'; onStarted: () => void; onBuy?: () => void }) {
+function CupoConsultCTA({ placa, tier, onStarted, onBuy, previa }: { placa: string; tier: 'PRO' | 'ULTRA'; onStarted: () => void; onBuy?: () => void; previa?: { id: string; createdAt: string } | null }) {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [sinSaldo, setSinSaldo] = useState(false);
@@ -295,10 +296,18 @@ function CupoConsultCTA({ placa, tier, onStarted, onBuy }: { placa: string; tier
   return (
     <div className="flex flex-col items-center gap-2 text-center">
       <Button variant="accent" size="lg" icon="workspace_premium" onClick={run} disabled={loading}>
-        {loading ? 'Abriendo…' : 'Ver reporte Completo · usa 1 consulta'}
+        {loading ? 'Abriendo…' : previa ? 'Actualizar reporte · usa 1 consulta' : 'Ver reporte Completo · usa 1 consulta'}
       </Button>
+      {previa && (
+        // <a> y no Link: es la misma ruta con otro ?snap y la página lo lee al cargar.
+        <a href={`/reporte/${placa}?snap=${previa.id}`} className="font-body text-sm font-semibold text-primary hover:underline">
+          Ver el que ya tienes, del {fmtDay(previa.createdAt)} (no descuenta)
+        </a>
+      )}
       <p className="max-w-sm font-body text-[12.5px] leading-snug text-muted">
-        Se descuenta 1 consulta de tu plan. Si hay que generarlo, tarda unos minutos. Volver a abrir esta placa no descuenta durante 30 días.
+        {previa
+          ? 'Ya consultaste esta placa. Actualizar vuelve a consultar todas las fuentes y tarda unos minutos.'
+          : 'Se descuenta 1 consulta de tu plan. Si hay que generarlo, tarda unos minutos. Queda guardado en Mis reportes.'}
       </p>
       {err && <p className="font-body text-sm text-danger" role="alert">{err}</p>}
       {sinSaldo && (
@@ -378,10 +387,10 @@ const KIND_TIER = new Map<string, ReportTier>();
 for (const e of SECTION_CATALOG) if (e.dataKind) KIND_TIER.set(e.dataKind, e.tier);
 
 function ReportView({
-  report, cached, onRetry, onRetryErrors, preview, serverTier, serverCupo, generating, snapshot,
+  report, cached, onRetry, onRetryErrors, preview, serverTier, serverCupo, generating, updating, snapshot,
 }: {
   report: Report; cached: boolean; onRetry: () => void; onRetryErrors?: () => void | Promise<void>;
-  preview?: string; serverTier?: Tier; serverCupo?: CupoInfo; generating?: boolean; snapshot?: SnapshotInfo;
+  preview?: string; serverTier?: Tier; serverCupo?: CupoInfo; generating?: boolean; updating?: boolean; snapshot?: SnapshotInfo;
 }) {
   const router = useRouter();
   const v = report.vehicle;
@@ -587,7 +596,7 @@ function ReportView({
             <ReportShareActions placa={report.placa} snap={snapshot?.id} pdfOnly={!!preview} />
             {!snapshot && (
               <Button variant="secondary" size="sm" icon="refresh" onClick={onRetry}>
-                Actualizar
+                Volver a cargar
               </Button>
             )}
           </div>
@@ -603,14 +612,26 @@ function ReportView({
               Reporte del {fmtDay(snapshot.createdAt)}, tal como salió ese día (no se actualiza). Disponible en tu historial hasta el {fmtDay(snapshot.expiresAt)}.
             </p>
             <Button variant="secondary" size="sm" href={`/reporte/${report.placa}`} icon="refresh" className="print:hidden">
-              Ver datos de hoy
+              Consultar de nuevo
             </Button>
           </div>
         </div>
       )}
 
+      {/* Actualización en curso: se sigue viendo el reporte anterior hasta que llegue el nuevo. */}
+      {updating && !snapshot && (
+        <div className="mx-auto max-w-[1240px] px-4 pt-4 sm:px-7" role="status">
+          <div className="flex items-center gap-3 rounded-xl border border-azul-200 bg-azul-50 px-4 py-3">
+            <span className="h-4 w-4 flex-none animate-spin rounded-full border-2 border-azul-200 border-t-primary" aria-hidden />
+            <p className="flex-1 font-body text-sm text-azul-700">
+              Estamos actualizando este reporte; tarda unos minutos. Por ahora ves el del {fmtDay(report.generatedAt)}. Puedes salir: el nuevo quedará en Mis reportes.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Fuentes con error: el usuario puede reprocesar SOLO esas (el motor reusa las que sí salieron). */}
-      {failedVisible > 0 && !snapshot && (
+      {failedVisible > 0 && !snapshot && !updating && (
         <div className="mx-auto max-w-[1240px] px-4 pt-4 sm:px-7">
           <div className="flex flex-wrap items-center gap-3 rounded-xl border border-warning/40 bg-warning-bg px-4 py-3">
             <Icon name="warning" className="text-[20px] text-warning-fg" />
@@ -921,7 +942,7 @@ function PaidPanel({
         </div>
         <div className="p-5">
           <div className="rounded-xl border border-dashed border-border bg-background px-4 py-6">
-            <CupoConsultCTA placa={report.placa} tier={cupo.tier} onStarted={onRefetch ?? onRetry} onBuy={() => onActivate('ULTRA')} />
+            <CupoConsultCTA placa={report.placa} tier={cupo.tier} onStarted={onRefetch ?? onRetry} onBuy={() => onActivate('ULTRA')} previa={cupo.previa} />
           </div>
         </div>
       </section>

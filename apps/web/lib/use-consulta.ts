@@ -6,13 +6,13 @@ import type { Report } from '@app/shared';
 /** Nivel EFECTIVO que el servidor usó para servir el reporte (pago por reporte + cupo del usuario). */
 type Tier = 'BASIC' | 'PRO' | 'ULTRA';
 /** Cupo del usuario en sesión (si el admin se lo asignó): permite GENERAR con su cupo en vez de pagar. */
-export type CupoInfo = { enabled: boolean; tier: 'PRO' | 'ULTRA' } | null;
+export type CupoInfo = { enabled: boolean; tier: 'PRO' | 'ULTRA'; previa?: { id: string; createdAt: string } | null } | null;
 /** Copia CONGELADA del historial del usuario (?snap=<id>): no se regenera ni se actualiza. */
 export type SnapshotInfo = { id: string; createdAt: string; expiresAt: string };
 
 type State =
   | { phase: 'loading'; report: null; error: null; generating: boolean }
-  | { phase: 'done'; report: Report | null; error: null; cached: boolean; generating: boolean; tier: Tier; cupo: CupoInfo; snapshot?: SnapshotInfo }
+  | { phase: 'done'; report: Report | null; error: null; cached: boolean; generating: boolean; updating?: boolean; tier: Tier; cupo: CupoInfo; snapshot?: SnapshotInfo }
   | { phase: 'error'; report: null; error: string; needsPro: boolean; generating: false };
 
 type DoneState = Extract<State, { phase: 'done' }>;
@@ -60,13 +60,13 @@ export function useConsulta(placa: string, refreshToken = 0, enabled = true, pre
       try {
         const r = await fetch(`/api/reporte/${encodeURIComponent(placa)}${qs}`, { cache: 'no-store' });
         if (cancelled) return;
-        const d = (await r.json()) as { generating?: boolean; report?: Report | null; tier?: Tier; cupo?: CupoInfo };
+        const d = (await r.json()) as { generating?: boolean; updating?: boolean; report?: Report | null; tier?: Tier; cupo?: CupoInfo };
         if (cancelled) return;
         const generating = !!d.generating;
         const tier: Tier = d.tier ?? 'BASIC';
         const cupo: CupoInfo = d.cupo ?? null;
         if (d.report) {
-          setState({ phase: 'done', report: d.report, error: null, cached: false, generating, tier, cupo });
+          setState({ phase: 'done', report: d.report, error: null, cached: false, generating, updating: !!d.updating, tier, cupo });
           // Sigue puliendo aunque ya haya reporte: puede estar regenerándose con más fuentes
           // (upgrade PRO/ULTRA) → así detectamos cuándo termina y revelamos el reporte completo.
           if (generating) timer = setTimeout(load, 3000);

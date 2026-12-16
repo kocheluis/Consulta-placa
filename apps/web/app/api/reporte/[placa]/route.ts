@@ -1,7 +1,7 @@
 import { after, NextResponse } from 'next/server';
 import { createAdminClient, isAdminConfigured } from '@/lib/supabase/admin';
 import { getPaidTier } from '@/lib/payments';
-import { getSessionCupo, nivelPorCupo, refundCupoHits } from '@/lib/cupo';
+import { copiaPrevia, getSessionCupo, nivelPorCupo, refundCupoHits } from '@/lib/cupo';
 import { verifyPreviewToken } from '@/lib/preview-token';
 import { guardarEnHistorial } from '@/lib/historial';
 import { stripByTier, maskOwnerForAnon } from '@/lib/report-tier';
@@ -56,7 +56,9 @@ export async function GET(req: Request, { params }: { params: Promise<{ placa: s
   }
   // Se expone al cliente para que, si el reporte aún no cubre su nivel, la UI ofrezca GENERAR con su
   // cupo (POST /api/cupo/consultar) en vez del pago/Yape — sin esto un usuario con cupo veía el paywall.
-  const cupoOut = cupo?.access.enabled ? { enabled: true as const, tier: cupo.access.tier } : null;
+  // `previa`: si ya la consultó antes, su copia guardada se ofrece gratis junto al botón de actualizar.
+  const previa = cupo?.access.enabled && tier === 'BASIC' ? await copiaPrevia(cupo.userId, placa).catch(() => null) : null;
+  const cupoOut = cupo?.access.enabled ? { enabled: true as const, tier: cupo.access.tier, previa } : null;
 
   const admin = createAdminClient();
   const { data: rep } = await admin.from('reportes').select('report,status').eq('placa', placa).maybeSingle();
@@ -65,8 +67,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ placa: s
   // al activar PRO/ULTRA se encola una regeneración con todas las fuentes, y la web usa este
   // flag para mostrar la pantalla de carga ("procesado por especialistas") hasta que termine.
   const { data: ped } = await admin
-    .from('pedidos').select('id').eq('placa', placa).in('estado', ['pendiente', 'procesando']).limit(1);
+    .from('pedidos').select('id, origin, user_id').eq('placa', placa).in('estado', ['pendiente', 'procesando']).limit(1);
   const generating = !!(ped && ped.length);
+  // Se ve el reporte anterior mientras llega el nuevo; el aviso es solo para quien pidió la actualización.
+  const updating = ped?.[0]?.origin === 'actualizacion' && !!cupo && ped[0].user_id === cupo.userId;
 
   if (rep?.report) {
     const full = rep.report as Report;
@@ -89,7 +93,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ placa: s
     // Devolvemos el `tier` efectivo (pago + CUPO) para que el candado de la UI use la MISMA fuente de
     // verdad con que recortamos los datos — si no, el cliente re-resolvía con solo `purchases` y a un
     // usuario con cupo le mostraba el candado + Yape aunque el reporte ya viniera con datos PRO/ULTRA.
-    return NextResponse.json({ generating, report, tier: operatorPreview ? 'ULTRA' : tier, cupo: cupoOut });
+    return NextResponse.json({ generating, updating, report, tier: operatorPreview ? 'ULTRA' : tier, cupo: cupoOut });
   }
 
   return NextResponse.json({ generating, report: generating ? null : stub(placa), tier, cupo: cupoOut });
